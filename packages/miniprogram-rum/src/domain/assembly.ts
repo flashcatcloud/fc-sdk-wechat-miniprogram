@@ -72,6 +72,31 @@ function isEmptyObject(object: Record<string, unknown>) {
   return Object.keys(object).length === 0
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+/**
+ * Deep-merges event-level attributes over the global context: nested plain objects are merged key by key,
+ * any other value from `override` replaces the global one, and `undefined` leaves the global value in place.
+ */
+function mergeContexts(base: Record<string, unknown>, override: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base }
+  for (const key of Object.keys(override)) {
+    const value = override[key]
+    if (value === undefined) {
+      continue
+    }
+    const baseValue = merged[key]
+    merged[key] = isPlainObject(baseValue) && isPlainObject(value) ? mergeContexts(baseValue, value) : value
+  }
+  return merged
+}
+
 export function startRumAssembly({
   lifeCycle,
   configuration,
@@ -198,7 +223,10 @@ export function startRumAssembly({
         name: rawView?.name || pageName,
       },
       connectivity: connectivityMonitor.getConnectivity(),
-      context: globalContext.getContext(),
+      context:
+        rawEvent.type === 'error' && rawEvent.context
+          ? mergeContexts(globalContext.getContext(), rawEvent.context)
+          : globalContext.getContext(),
       source: 'miniprogram',
     }
     if (!isEmptyObject(usr)) {

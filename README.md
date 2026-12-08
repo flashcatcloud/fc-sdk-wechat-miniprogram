@@ -87,8 +87,16 @@ flashcatRum.addCustomEvent('商品购买', {
 // 上报用户操作
 flashcatRum.addAction('点击分享按钮', 'share')
 
-// 上报错误
-flashcatRum.addError('加载失败', 'custom')
+// 上报错误：第二个参数是附加属性，合并进事件的 context；Error 实例的 name 作为错误类型（error.type）
+class PaymentError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'PaymentError'
+  }
+}
+flashcatRum.addError(new PaymentError('支付失败'), {
+  pay: { order_id: 'order-123', method: 'wechat' },
+})
 
 // 上报性能指标
 flashcatRum.addTiming('数据加载完成', 1500)
@@ -238,7 +246,10 @@ flashcatRum.stopSession() // 结束当前 Session，之后创建的新 Session �
 
 - `flashcatRum.startPage(name?)` - 手动上报页面访问
 - `flashcatRum.addAction(name, type?)` - 手动上报用户操作
-- `flashcatRum.addError(message, source?, stack?)` - 手动上报错误
+- `flashcatRum.addError(error, context?)` - 手动上报错误，source 为 `custom`
+  - `error`：`Error` 实例（含子类）时，其 `name` 作为错误类型 `error.type`，消息和堆栈取自该对象；字符串作为错误消息、不带类型；其他值序列化后作为消息（`Provided {...}`）、不带类型
+  - `context`：附加属性，合并进错误事件的 `context`；与全局上下文（`setGlobalContext`）同名的键以这里为准，嵌套对象逐键合并。它只写入 `context`，不会覆盖 `type`、`error`、`session` 等事件字段
+  - 旧写法 `addError(message, 'custom', stack?)` 仍然可用，行为不变（不带错误类型和附加属性）
 - `flashcatRum.addTiming(name, value?)` - 手动上报性能指标
 - `flashcatRum.addCustomEvent(name, context?)` - 上报自定义事件
 

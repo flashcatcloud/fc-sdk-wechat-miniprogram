@@ -119,3 +119,94 @@ test('errorCollection supports different error sources', () => {
   assert.equal(collected[1].error.source, 'promise')
   assert.equal(collected[2].error.source, 'custom')
 })
+
+function collectProvidedError(error: unknown, context?: Record<string, unknown>) {
+  const lifeCycle = new LifeCycle()
+  const collected: any[] = []
+  lifeCycle.subscribe(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, (event) => {
+    collected.push(event)
+  })
+
+  startErrorCollection(lifeCycle).addProvidedError(error, context)
+
+  assert.equal(collected.length, 1)
+  return collected[0]
+}
+
+class PaymentError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PaymentError'
+  }
+}
+
+test('addProvidedError takes the error type from the name of an Error subclass', () => {
+  const event = collectProvidedError(new PaymentError('card declined'))
+
+  assert.equal(event.error.type, 'PaymentError')
+  assert.equal(event.error.message, 'card declined')
+  assert.equal(event.error.source, 'custom')
+  assert.ok(event.error.stack)
+})
+
+test('addProvidedError takes the error type from a plain Error', () => {
+  assert.equal(collectProvidedError(new Error('boom')).error.type, 'Error')
+})
+
+test('addProvidedError attaches the provided context to the raw event', () => {
+  const context = { pay: { order_id: 'order-1', method: 'wechat' } }
+  const event = collectProvidedError(new PaymentError('card declined'), context)
+
+  assert.deepEqual(event.context, context)
+})
+
+test('addProvidedError reports a string without a type, as before', () => {
+  const event = collectProvidedError('Load failed')
+
+  assert.equal(event.error.message, 'Load failed')
+  assert.equal(event.error.source, 'custom')
+  assert.equal(event.error.stack, undefined)
+  assert.equal('type' in event.error, false)
+  assert.equal('context' in event, false)
+})
+
+test('addProvidedError reports a one-argument call like the earlier addError', () => {
+  const legacy: any[] = []
+  const provided: any[] = []
+  const error = new Error('same error') as any
+  error.dd_fingerprint = 'fp-1'
+  for (const [target, report] of [
+    [legacy, (collection: ReturnType<typeof startErrorCollection>) => collection.addError(error, 'custom')],
+    [provided, (collection: ReturnType<typeof startErrorCollection>) => collection.addProvidedError(error)],
+  ] as const) {
+    const lifeCycle = new LifeCycle()
+    lifeCycle.subscribe(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, (event) => target.push(event))
+    report(startErrorCollection(lifeCycle))
+  }
+
+  const { id: _legacyId, ...legacyError } = legacy[0].error
+  const { id: _providedId, type, ...providedError } = provided[0].error
+  assert.deepEqual(providedError, legacyError)
+  assert.equal(type, 'Error')
+})
+
+test('addProvidedError serializes a non-Error value into the message and sets no type', () => {
+  const event = collectProvidedError({ code: 42 })
+
+  assert.equal(event.error.message, 'Provided {"code":42}')
+  assert.equal(event.error.source, 'custom')
+  assert.equal('type' in event.error, false)
+})
+
+test('addProvidedError keeps the message of an error-like object without a type', () => {
+  const event = collectProvidedError({ message: 'request failed' })
+
+  assert.equal(event.error.message, 'request failed')
+  assert.equal('type' in event.error, false)
+})
+
+test('addProvidedError ignores a context that is not an object', () => {
+  const event = collectProvidedError(new Error('boom'), 42 as unknown as Record<string, unknown>)
+
+  assert.equal('context' in event, false)
+})
