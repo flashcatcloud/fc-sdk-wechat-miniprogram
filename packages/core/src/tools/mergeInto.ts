@@ -1,4 +1,8 @@
-// Ported from the browser SDK (packages/core/src/tools/mergeInto.ts).
+// Ported from the browser SDK (packages/core/src/tools/mergeInto.ts), with two differences: only the
+// current ancestors count as a cycle, so an object referenced twice is kept in both places; and own
+// `__proto__` keys are skipped. The global context reaches here without going through sanitize; today
+// its copy drops such a key only because the ES2017 build turns object spread into Object.assign.
+// Reading `merged['__proto__']` on a plain object would return Object.prototype and merge into it.
 
 /**
  * Merges `source` into `destination` recursively and returns the result: objects are merged by key,
@@ -23,25 +27,28 @@ export function mergeInto(destination: unknown, source: unknown, seen: WeakSet<o
     return undefined
   }
   seen.add(source)
+  try {
+    if (Array.isArray(source)) {
+      const merged: unknown[] = Array.isArray(destination) ? destination : []
+      for (let i = 0; i < source.length; ++i) {
+        merged[i] = mergeInto(merged[i], source[i], seen)
+      }
+      return merged
+    }
 
-  if (Array.isArray(source)) {
-    const merged: unknown[] = Array.isArray(destination) ? destination : []
-    for (let i = 0; i < source.length; ++i) {
-      merged[i] = mergeInto(merged[i], source[i], seen)
+    const merged: Record<string, unknown> =
+      typeof destination === 'object' && destination !== null && !Array.isArray(destination)
+        ? (destination as Record<string, unknown>)
+        : {}
+    for (const key in source) {
+      if (key !== '__proto__' && Object.prototype.hasOwnProperty.call(source, key)) {
+        merged[key] = mergeInto(merged[key], (source as Record<string, unknown>)[key], seen)
+      }
     }
     return merged
+  } finally {
+    seen.delete(source)
   }
-
-  const merged: Record<string, unknown> =
-    typeof destination === 'object' && destination !== null && !Array.isArray(destination)
-      ? (destination as Record<string, unknown>)
-      : {}
-  for (const key in source) {
-    if (Object.prototype.hasOwnProperty.call(source, key)) {
-      merged[key] = mergeInto(merged[key], (source as Record<string, unknown>)[key], seen)
-    }
-  }
-  return merged
 }
 
 /**

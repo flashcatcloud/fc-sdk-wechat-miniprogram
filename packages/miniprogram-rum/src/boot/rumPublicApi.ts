@@ -77,10 +77,11 @@ export function makeRumPublicApi(): RumPublicApi {
     init: monitor((initConfiguration) => strategy.init(initConfiguration, rumPublicApi)),
     addAction: monitor((name, type) => strategy.addAction(name, type)),
     addError: monitor((error: unknown, contextOrSource?: Context | ErrorSource, stack?: string) => {
-      // Only the earlier form carries a stack string, and only for a string message; every other call,
-      // including an Error passed with the earlier `'custom'` source, takes the provided-error path.
-      if (typeof error === 'string' && stack !== undefined) {
-        strategy.addError(error, 'custom', stack)
+      // The earlier form is a string message with a source string or a stack; it keeps the given source
+      // for JS callers. Every other call, including an Error passed with a source, takes the provided-error
+      // path so it carries its type.
+      if (typeof error === 'string' && (typeof contextOrSource === 'string' || stack !== undefined)) {
+        strategy.addError(error, (typeof contextOrSource === 'string' && contextOrSource) || 'custom', stack)
       } else {
         // Sanitized here, before the pre-init buffer: the event keeps a copy, not the caller's object, and
         // the deep merge in assembly relies on it (see sanitize).

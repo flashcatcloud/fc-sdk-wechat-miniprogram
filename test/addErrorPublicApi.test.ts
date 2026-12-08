@@ -208,3 +208,32 @@ test('addError context with an own __proto__ key does not pollute Object.prototy
   assert.deepEqual(event.context, { channel: 'official', ok: 1 })
   assert.equal(({} as Record<string, unknown>).polluted, undefined)
 })
+
+test('addError merges a global context with an own __proto__ key without polluting Object.prototype', () => {
+  const [event] = collectErrorEvents((api) => {
+    api.setGlobalContext(JSON.parse('{"__proto__":{"polluted":true},"channel":"official"}'))
+    api.addError(new Error('boom'), { ok: 1 })
+  })
+
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+  assert.equal(event.context.channel, 'official')
+  assert.equal(event.context.ok, 1)
+})
+
+test('addError keeps a global context object referenced twice in both places', () => {
+  const shared = { x: 1 }
+  const [event] = collectErrorEvents((api) => {
+    api.setGlobalContext({ a: shared, b: shared })
+    api.addError(new Error('boom'), { c: 1 })
+  })
+
+  assert.deepEqual(event.context, { a: { x: 1 }, b: { x: 1 }, c: 1 })
+})
+
+test('addError keeps the source a JS caller passes with the earlier form', () => {
+  const [event] = collectErrorEvents((api) => {
+    ;(api.addError as (...args: unknown[]) => void)('timeout', 'network')
+  })
+
+  assert.equal(event.error.source, 'network')
+})
