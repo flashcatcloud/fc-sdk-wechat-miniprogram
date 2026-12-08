@@ -198,11 +198,29 @@ test('addProvidedError serializes a non-Error value into the message and sets no
   assert.equal('type' in event.error, false)
 })
 
-test('addProvidedError keeps the message of an error-like object without a type', () => {
-  const event = collectProvidedError({ message: 'request failed' })
+test('addProvidedError serializes an error-like object that is not an Error, like the browser SDK', () => {
+  // A non-string stack on such an object used to reach the stack parser and throw.
+  const event = collectProvidedError({ message: 'request failed', stack: 123 })
 
-  assert.equal(event.error.message, 'request failed')
+  assert.equal(event.error.message, 'Provided {"message":"request failed","stack":123}')
   assert.equal('type' in event.error, false)
+})
+
+test('addProvidedError serializes a value with a cycle or a BigInt instead of losing it', () => {
+  const cyclic: Record<string, unknown> = { code: 1n }
+  cyclic.self = cyclic
+  const event = collectProvidedError(cyclic)
+
+  assert.equal(event.error.message, 'Provided {"code":"[BigInt] 1","self":"[Reference seen at $]"}')
+})
+
+test('addProvidedError ignores a stack that is not a string on an Error', () => {
+  const error = new Error('boom') as Error & { stack: unknown }
+  error.stack = 123
+  const event = collectProvidedError(error)
+
+  assert.equal(event.error.message, 'boom')
+  assert.equal(event.error.type, 'Error')
 })
 
 test('addProvidedError ignores a context that is not an object', () => {

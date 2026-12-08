@@ -1,5 +1,5 @@
 import type { Context } from '@flashcatcloud/miniprogram-core'
-import { monitor } from '@flashcatcloud/miniprogram-core'
+import { monitor, sanitize } from '@flashcatcloud/miniprogram-core'
 import { getDefaultAdapter } from '@flashcatcloud/miniprogram-platform'
 import type { RumInitConfiguration } from '../domain/configuration/configuration'
 import type { ErrorSource } from '../rawRumEvent.types'
@@ -77,10 +77,15 @@ export function makeRumPublicApi(): RumPublicApi {
     init: monitor((initConfiguration) => strategy.init(initConfiguration, rumPublicApi)),
     addAction: monitor((name, type) => strategy.addAction(name, type)),
     addError: monitor((error: unknown, contextOrSource?: Context | ErrorSource, stack?: string) => {
-      if (typeof contextOrSource === 'string' || (contextOrSource === undefined && stack !== undefined)) {
-        strategy.addError(error as string, contextOrSource || 'custom', stack)
+      // Only the earlier form carries a stack string, and only for a string message; every other call,
+      // including an Error passed with the earlier `'custom'` source, takes the provided-error path.
+      if (typeof error === 'string' && stack !== undefined) {
+        strategy.addError(error, 'custom', stack)
       } else {
-        strategy.addProvidedError(error, contextOrSource)
+        // Sanitized here, before the pre-init buffer: the event keeps a copy, not the caller's object, and
+        // the deep merge in assembly relies on it (see sanitize).
+        const context = typeof contextOrSource === 'string' ? undefined : sanitize(contextOrSource)
+        strategy.addProvidedError(error, context as Context | undefined)
       }
     }),
     addTiming: monitor((name, time) => strategy.addTiming(name, time)),

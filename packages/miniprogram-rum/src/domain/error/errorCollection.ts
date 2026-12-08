@@ -1,5 +1,5 @@
 import type { Context } from '@flashcatcloud/miniprogram-core'
-import { generateUUID, jsonStringify } from '@flashcatcloud/miniprogram-core'
+import { generateUUID, jsonStringify, sanitize } from '@flashcatcloud/miniprogram-core'
 import type { ErrorSource } from '../../rawRumEvent.types'
 import type { LifeCycle } from '../lifeCycle'
 import { LifeCycleEventType } from '../lifeCycle'
@@ -32,7 +32,8 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
       fingerprint = options?.fingerprint
     } else {
       message = error.message
-      stack = error.stack
+      // `stack` is writable: a non-string one is treated as absent rather than parsed.
+      stack = typeof error.stack === 'string' ? error.stack : undefined
       fingerprint = error.dd_fingerprint ?? options?.fingerprint
     }
 
@@ -59,17 +60,15 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
   }
 
   /**
-   * Reports an error provided by the application through the public `addError(error, context)` API.
-   * The error type is the `name` of an Error instance; any other value has no type. A value that is
-   * neither a string, an Error nor an error-like object with a string `message` is serialized into
-   * the message, so the event always carries a readable one.
+   * Reports an error provided by the application through the public `addError(error, context)` API,
+   * following the browser SDK's `computeRawError`: an Error instance keeps its message and stack and its
+   * `name` becomes the error type; a string is the message; any other value has no type and is
+   * serialized into the message. `context` must already be sanitized by the caller.
    */
   function addProvidedError(error: unknown, context?: Context) {
-    const isErrorInstance = error instanceof Error
+    const isErrorInstance = isError(error)
     const reported: string | ErrorWithFingerprint =
-      typeof error === 'string' || isErrorInstance || hasStringMessage(error)
-        ? (error as string | ErrorWithFingerprint)
-        : `Provided ${jsonStringify(error)}`
+      typeof error === 'string' || isErrorInstance ? error : `Provided ${jsonStringify(sanitize(error))}`
     addError(reported, 'custom', {
       type: isErrorInstance ? error.name : undefined,
       context: isPlainContext(context) ? context : undefined,
@@ -82,8 +81,8 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
   }
 }
 
-function hasStringMessage(value: unknown): value is ErrorWithFingerprint {
-  return typeof value === 'object' && value !== null && typeof (value as { message?: unknown }).message === 'string'
+function isError(value: unknown): value is ErrorWithFingerprint {
+  return value instanceof Error || Object.prototype.toString.call(value) === '[object Error]'
 }
 
 function isPlainContext(value: unknown): value is Context {

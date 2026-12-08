@@ -157,3 +157,54 @@ test('addError calls made before init are reported with their context once start
   assert.equal(event.error.type, 'PaymentError')
   assert.deepEqual(event.context, { pay: { order_id: 'order-1' } })
 })
+
+test('addError keeps the earlier form with a null source and a stack', () => {
+  const stack = 'Error: Load failed\n  at load @ pages/index/index.js:3:5'
+  const [event] = collectErrorEvents((api) => {
+    ;(api.addError as (...args: unknown[]) => void)('Load failed', null, stack)
+  })
+
+  assert.equal(event.error.stack, stack)
+})
+
+test('addError reports the type of an Error passed with the earlier custom source', () => {
+  const [event] = collectErrorEvents((api) => {
+    api.addError(new PaymentError('card declined') as unknown as string, 'custom')
+  })
+
+  assert.equal(event.error.type, 'PaymentError')
+  assert.equal(event.error.message, 'card declined')
+})
+
+test('addError reports an error whose context has a cycle or a BigInt', () => {
+  const context: Record<string, unknown> = { amount: 10n }
+  context.self = context
+  const [event] = collectErrorEvents((api) => api.addError(new Error('boom'), context))
+
+  assert.deepEqual(event.context, { amount: '[BigInt] 10', self: '[Reference seen at $]' })
+})
+
+test('addError keeps a copy of the context, not the caller object', () => {
+  const context = { pay: { order_id: 'order-1' } }
+  const [event] = collectErrorEvents(
+    () => undefined,
+    (api) => {
+      api.addError(new Error('boom'), context)
+      // Changed while the call waits in the pre-init buffer.
+      context.pay.order_id = 'changed after the call'
+    },
+  )
+
+  assert.deepEqual(event.context, { pay: { order_id: 'order-1' } })
+})
+
+test('addError context with an own __proto__ key does not pollute Object.prototype', () => {
+  const context = JSON.parse('{"__proto__":{"polluted":true},"ok":1}') as Record<string, unknown>
+  const [event] = collectErrorEvents((api) => {
+    api.setGlobalContext({ channel: 'official' })
+    api.addError(new Error('boom'), context)
+  })
+
+  assert.deepEqual(event.context, { channel: 'official', ok: 1 })
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+})

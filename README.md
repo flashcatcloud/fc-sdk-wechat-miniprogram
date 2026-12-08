@@ -247,9 +247,9 @@ flashcatRum.stopSession() // 结束当前 Session，之后创建的新 Session �
 - `flashcatRum.startPage(name?)` - 手动上报页面访问
 - `flashcatRum.addAction(name, type?)` - 手动上报用户操作
 - `flashcatRum.addError(error, context?)` - 手动上报错误，source 为 `custom`
-  - `error`：`Error` 实例（含子类）时，其 `name` 作为错误类型 `error.type`，消息和堆栈取自该对象；字符串作为错误消息、不带类型；其他值序列化后作为消息（`Provided {...}`）、不带类型
-  - `context`：附加属性，合并进错误事件的 `context`；与全局上下文（`setGlobalContext`）同名的键以这里为准，嵌套对象逐键合并。它只写入 `context`，不会覆盖 `type`、`error`、`session` 等事件字段
-  - 旧写法 `addError(message, 'custom', stack?)` 仍然可用，行为不变（不带错误类型和附加属性）
+  - `error`：`Error` 实例（含子类）时，其 `name` 作为错误类型 `error.type`，消息和堆栈取自该对象。自定义子类要在构造函数里设置 `this.name`，否则 `name` 继承自 `Error`，类型会是 `Error`。字符串作为错误消息、不带类型；其他值（包括带 `message` 的普通对象）序列化后作为消息（`Provided {...}`）、不带类型
+  - `context`：附加属性，合并进错误事件的 `context`；与全局上下文（`setGlobalContext`）同名的键以这里为准，嵌套对象逐键合并，数组按下标合并。调用时会复制一份，之后再改原对象不影响上报；循环引用、BigInt、函数会转成可读的字符串，序列化超过约 220KB 的部分会被截断。它只写入 `context`，不会覆盖 `type`、`error`、`session` 等事件字段
+  - 旧写法 `addError(message, 'custom', stack?)` 仍然可用（不带错误类型和附加属性）；传入 `Error` 实例时同样带上错误类型
 - `flashcatRum.addTiming(name, value?)` - 手动上报性能指标
 - `flashcatRum.addCustomEvent(name, context?)` - 上报自定义事件
 
