@@ -9,6 +9,8 @@ export * from './tools/utils/timeUtils'
 export * from './tools/utils/stringUtils'
 export * from './tools/utils/objectUtils'
 export * from './tools/serialisation/jsonStringify'
+export * from './tools/serialisation/sanitize'
+export * from './tools/mergeInto'
 
 export type { Context, ContextManager } from './domain/context/contextManager'
 export { createContextManager } from './domain/context/contextManager'

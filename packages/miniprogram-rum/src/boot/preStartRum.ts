@@ -32,6 +32,7 @@ export function createPreStartStrategy(
     initConfiguration,
     addAction: (name, type) => buffer.push((strategy) => strategy.addAction(name, type)),
     addError: (message, source, stack) => buffer.push((strategy) => strategy.addError(message, source, stack)),
+    addProvidedError: (error, context) => buffer.push((strategy) => strategy.addProvidedError(error, context)),
     addTiming: (name, time) => buffer.push((strategy) => strategy.addTiming(name, time)),
     addCustomEvent: (name, context) => buffer.push((strategy) => strategy.addCustomEvent(name, context)),
     setGlobalContext: (context) => buffer.push((strategy) => strategy.setGlobalContext(context)),
