@@ -1,8 +1,7 @@
 // Ported from the browser SDK (packages/core/src/tools/mergeInto.ts), with two differences: only the
 // current ancestors count as a cycle, so an object referenced twice is kept in both places; and own
-// `__proto__` keys are skipped. The global context reaches here without going through sanitize; today
-// its copy drops such a key only because the ES2017 build turns object spread into Object.assign.
-// Reading `merged['__proto__']` on a plain object would return Object.prototype and merge into it.
+// `__proto__` keys are skipped. The global context reaches here without going through sanitize, and
+// reading `merged['__proto__']` on a plain object would return Object.prototype and merge into it.
 
 /**
  * Merges `source` into `destination` recursively and returns the result: objects are merged by key,

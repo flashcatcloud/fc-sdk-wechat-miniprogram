@@ -80,11 +80,12 @@ export function makeRumPublicApi(): RumPublicApi {
       // The earlier form is a string message with a source string or a stack; it keeps the given source
       // for JS callers. Every other call, including an Error passed with a source, takes the provided-error
       // path so it carries its type.
-      if (typeof error === 'string' && (typeof contextOrSource === 'string' || stack !== undefined)) {
-        strategy.addError(error, (typeof contextOrSource === 'string' && contextOrSource) || 'custom', stack)
+      // Only a string stack is forwarded: the internal addError also accepts an options object there.
+      if (typeof error === 'string' && (typeof contextOrSource === 'string' || typeof stack === 'string')) {
+        const legacyStack = typeof stack === 'string' ? stack : undefined
+        strategy.addError(error, (typeof contextOrSource === 'string' && contextOrSource) || 'custom', legacyStack)
       } else {
-        // Sanitized here, before the pre-init buffer: the event keeps a copy, not the caller's object, and
-        // the deep merge in assembly relies on it (see sanitize).
+        // Sanitized here, before the pre-init buffer, so the event keeps a copy, not the caller's object.
         const context = typeof contextOrSource === 'string' ? undefined : sanitize(contextOrSource)
         strategy.addProvidedError(error, context as Context | undefined)
       }

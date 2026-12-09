@@ -30,9 +30,6 @@ const KEY_DECORATION_LENGTH = 3
  * - replaces cyclic references with `[Reference seen at <path>]`
  * - turns values JSON.stringify cannot handle (BigInt, functions, symbols) into strings
  * - drops or truncates data over `maxCharacterCount` serialized characters
- *
- * Own `__proto__` keys are dropped by the copy, which is what keeps a later deep merge of the result
- * from writing into `Object.prototype`.
  */
 export function sanitize(source: Context, maxCharacterCount?: number): Context
 export function sanitize(source: unknown, maxCharacterCount?: number): unknown

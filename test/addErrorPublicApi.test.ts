@@ -209,15 +209,24 @@ test('addError context with an own __proto__ key does not pollute Object.prototy
   assert.equal(({} as Record<string, unknown>).polluted, undefined)
 })
 
-test('addError merges a global context with an own __proto__ key without polluting Object.prototype', () => {
+test('addError merges a global context with a nested own __proto__ key without polluting Object.prototype', () => {
+  // Nested: the global context's shallow copy only drops a top-level __proto__ key.
   const [event] = collectErrorEvents((api) => {
-    api.setGlobalContext(JSON.parse('{"__proto__":{"polluted":true},"channel":"official"}'))
+    api.setGlobalContext(JSON.parse('{"nested":{"__proto__":{"polluted":true},"kept":1},"channel":"official"}'))
     api.addError(new Error('boom'), { ok: 1 })
   })
 
   assert.equal(({} as Record<string, unknown>).polluted, undefined)
-  assert.equal(event.context.channel, 'official')
-  assert.equal(event.context.ok, 1)
+  assert.deepEqual(event.context, { nested: { kept: 1 }, channel: 'official', ok: 1 })
+})
+
+test('addError does not forward a non-string third argument as internal options', () => {
+  const [event] = collectErrorEvents((api) => {
+    ;(api.addError as (...args: unknown[]) => void)('Load failed', 'custom', { type: 'Injected', context: { a: 1 } })
+  })
+
+  assert.equal('type' in event.error, false)
+  assert.equal(event.error.message, 'Load failed')
 })
 
 test('addError keeps a global context object referenced twice in both places', () => {
