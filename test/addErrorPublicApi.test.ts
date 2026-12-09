@@ -246,3 +246,26 @@ test('addError keeps the source a JS caller passes with the earlier form', () =>
 
   assert.equal(event.error.source, 'network')
 })
+
+test('addError does not throw into the caller when the SDK fails, like the browser SDK', () => {
+  const context = {
+    get broken() {
+      throw new Error('getter failed')
+    },
+  }
+  const originalError = console.error
+  const logged: unknown[] = []
+  console.error = (msg: unknown) => {
+    logged.push(msg)
+  }
+  try {
+    const events = collectErrorEvents((api) => {
+      assert.doesNotThrow(() => api.addError(new Error('boom'), context))
+    })
+
+    assert.equal(events.length, 0)
+    assert.equal((logged[0] as Error).message, 'getter failed')
+  } finally {
+    console.error = originalError
+  }
+})

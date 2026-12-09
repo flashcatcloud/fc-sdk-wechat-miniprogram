@@ -24,6 +24,7 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
     const options = typeof stackOrOptions === 'object' ? stackOrOptions : undefined
     let message: string
     let stack: string | undefined
+    let name: string | undefined
     let fingerprint: string | undefined
 
     if (typeof error === 'string') {
@@ -31,13 +32,15 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
       stack = typeof stackOrOptions === 'string' ? stackOrOptions : undefined
       fingerprint = options?.fingerprint
     } else {
-      message = error.message
-      // `stack` is writable: a non-string one is treated as absent rather than parsed.
-      stack = typeof error.stack === 'string' ? error.stack : undefined
+      // An Error's properties are writable. As in the browser SDK, a non-string value counts as absent
+      // instead of being parsed or reported as is.
+      message = tryToGetString(error, 'message') || 'Empty message'
+      stack = tryToGetString(error, 'stack')
+      name = tryToGetString(error, 'name')
       fingerprint = error.dd_fingerprint ?? options?.fingerprint
     }
 
-    const stackTrace = computeStackTraceFromStackString(stack || message, error instanceof Error ? error.name : 'Error', message)
+    const stackTrace = computeStackTraceFromStackString(stack || message, name, message)
     if (stackTrace) {
       message = stackTrace.message
       stack = toStackTraceString(stackTrace)
@@ -70,7 +73,7 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
     const reported: string | ErrorWithFingerprint =
       typeof error === 'string' || isErrorInstance ? error : `Provided ${jsonStringify(sanitize(error))}`
     addError(reported, 'custom', {
-      type: isErrorInstance ? error.name : undefined,
+      type: isErrorInstance ? tryToGetString(error, 'name') : undefined,
       context: isPlainContext(context) ? context : undefined,
     })
   }
@@ -83,6 +86,11 @@ export function startErrorCollection(lifeCycle: LifeCycle) {
 
 function isError(value: unknown): value is ErrorWithFingerprint {
   return value instanceof Error || Object.prototype.toString.call(value) === '[object Error]'
+}
+
+function tryToGetString(candidate: object, property: string): string | undefined {
+  const value = (candidate as Record<string, unknown>)[property]
+  return typeof value === 'string' ? value : undefined
 }
 
 function isPlainContext(value: unknown): value is Context {

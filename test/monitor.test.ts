@@ -16,13 +16,23 @@ test('monitor preserves function behavior', () => {
   assert.equal(monitored('hello'), 'HELLO')
 })
 
-test('monitor rethrows errors', () => {
-  const fn = () => {
-    throw new Error('test error')
+test('monitor logs an error and swallows it, like the browser SDK', () => {
+  const originalError = console.error
+  let logged: unknown
+  console.error = (msg: unknown) => {
+    logged = msg
   }
-  const monitored = monitor(fn)
+  const error = new Error('test error')
+  const monitored = monitor((): number => {
+    throw error
+  })
 
-  assert.throws(() => monitored(), { message: 'test error' })
+  try {
+    assert.equal(monitored(), undefined)
+    assert.equal(logged, error)
+  } finally {
+    console.error = originalError
+  }
 })
 
 test('callMonitored executes function', () => {

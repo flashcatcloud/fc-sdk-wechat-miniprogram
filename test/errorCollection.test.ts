@@ -223,6 +223,26 @@ test('addProvidedError ignores a stack that is not a string on an Error', () => 
   assert.equal(event.error.type, 'Error')
 })
 
+test('addProvidedError reports an Error whose message is not a string as an empty message, like the browser SDK', () => {
+  // Without a stack, the message used to reach the stack parser and throw.
+  const error = new Error('boom') as Error & { message: unknown }
+  error.message = { code: 1 }
+  error.stack = undefined
+  const event = collectProvidedError(error)
+
+  assert.equal(event.error.message, 'Empty message')
+  assert.equal(event.error.type, 'Error')
+})
+
+test('addProvidedError sets no type for an Error whose name is not a string, like the browser SDK', () => {
+  const error = new Error('boom') as Error & { name: unknown }
+  error.name = 42
+  const event = collectProvidedError(error)
+
+  assert.equal(event.error.message, 'boom')
+  assert.equal('type' in event.error, false)
+})
+
 test('addProvidedError ignores a context that is not an object', () => {
   const event = collectProvidedError(new Error('boom'), 42 as unknown as Record<string, unknown>)
 
