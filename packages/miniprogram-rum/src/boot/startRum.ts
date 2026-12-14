@@ -171,6 +171,18 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     lifeCycle,
     sessionManager,
     getRemoteConfig: remoteConfigurationController.getRemoteConfig,
+    getInternalContext: () => {
+      const session = sessionManager.findSession()
+      if (!session || !session.isTracked) {
+        return undefined
+      }
+      const page = pageCollection.getCurrentPage()
+      return {
+        application_id: configuration.applicationId,
+        session_id: session.id,
+        view: page ? { id: page.id, name: page.name } : undefined,
+      }
+    },
     globalContext,
     userContext,
     addAction: actionCollection?.addAction || (() => undefined),

@@ -41,6 +41,7 @@ export function createPreStartStrategy(
     setForcedSession: () => buffer.push((strategy) => strategy.setForcedSession()),
     getRemoteConfig: () => undefined,
     getInitConfiguration: () => initConfiguration,
+    getInternalContext: () => undefined,
   }
 
   return preStartStrategy

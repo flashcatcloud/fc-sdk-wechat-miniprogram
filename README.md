@@ -19,6 +19,7 @@ FlashCat 小程序 RUM（Real User Monitoring）SDK，用于监控小程序的�
 | core                 | `@flashcatcloud/miniprogram-core`     | SDK 通用核心能力，包括配置、会话、传输和批量上报        |
 | miniprogram-platform | `@flashcatcloud/miniprogram-platform` | 小程序平台适配层，包括网络请求、生命周期和平台 API 封装 |
 | miniprogram-rum      | `@flashcatcloud/miniprogram-rum`      | 小程序 RUM 入口包，业务方通常只需要安装这个包           |
+| miniprogram-session-replay | `@flashcatcloud/miniprogram-session-replay` | 会话回放（可选），见下文「会话回放」 |
 
 ## 快速开始
 
@@ -252,10 +253,40 @@ flashcatRum.stopSession() // 结束当前 Session，之后创建的新 Session �
 - `flashcatRum.stopSession()` - 结束当前会话
 - `flashcatRum.setForcedSession()` - 标记下一个新建会话必定被采集
 - `flashcatRum.getInitConfiguration()` - 获取初始化配置
+- `flashcatRum.getInternalContext()` - 获取当前应用、会话、页面 ID；会话未被采集时返回 `undefined`
 
 ### 远程配置
 
 - `flashcatRum.getRemoteConfig()` - 获取远程配置中的 `custom`，不可用时返回 `undefined`
+
+## 会话回放
+
+`@flashcatcloud/miniprogram-session-replay` 把页面录成线框（方块、颜色、文字的位置，不是截图），和 RUM 会话一起在控制台回放，格式与 Android / iOS / 鸿蒙 SDK 相同。
+
+**1. 构建时标记 WXML。** 小程序的逻辑层读不到页面结构，只能按 class 查询节点，所以要先给每个标签加上标记。在**构建产物或 CI 里的副本**上运行（含 `miniprogram_npm`），不要在源码上运行：
+
+```bash
+npx flashcat-replay-mark ./dist
+```
+
+它给每个元素加 class `fc-r` 和模板编号 `data-fci`，把纯文字内容复制到 `data-fct`，给图片、视频、输入框等加 `data-fcn`。重复运行不会重复标记。没有标记的节点不会被录到。
+
+**2. 在 RUM 之后、任何 `Page()` / `Component()` 之前启用：**
+
+```javascript
+const { flashcatRum } = require('@flashcatcloud/miniprogram-rum')
+const { flashcatSessionReplay } = require('@flashcatcloud/miniprogram-session-replay')
+
+flashcatRum.init({ /* ... */ })
+flashcatSessionReplay.init(flashcatRum, {
+  sessionReplaySampleRate: 20, // 在 RUM 采集的会话里再录 20%，默认 100
+  textAndInputPrivacy: 'mask-all', // 'mask-all'（默认）| 'mask-all-inputs' | 'mask-sensitive-inputs'
+})
+```
+
+- `mask-all`：所有文字替换成 `x`；`mask-all-inputs`：只遮输入框；`mask-sensitive-inputs`：只遮密码、身份证号等输入框。
+- 在 setData 渲染完成、页面滚动、点击之后采集，最多每 100 毫秒一次；每 5 秒上传一段。
+- 图片、视频、canvas、地图、web-view 显示为占位块；原生导航栏和 tabBar 不在页面里，录不到；`scroll-view` 内部滚出可视区的内容按屏幕边界裁剪，不按 `scroll-view` 边界。
 
 ## 调试
 

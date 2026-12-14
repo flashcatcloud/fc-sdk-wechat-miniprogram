@@ -1,0 +1,142 @@
+'use strict'
+
+/**
+ * Marks WXML so Session Replay can see it. Every element gets:
+ * - the class `fc-r`, so a selector query finds it;
+ * - `data-fci`, an id for this spot in the template, so the same node is recognised
+ *   from one capture to the next;
+ * - `data-fct`, a copy of its content, when that content is only text (a selector query
+ *   cannot read text);
+ * - `data-fcn`, its tag, for media and input elements the replay draws differently.
+ */
+
+const crypto = require('crypto')
+
+const MARK_CLASS = 'fc-r'
+// Not rendered as elements of their own.
+const SKIP = new Set(['block', 'template', 'import', 'include', 'wxs', 'slot'])
+const NAMED = new Set(['image', 'video', 'canvas', 'map', 'camera', 'live-player', 'live-pusher', 'web-view', 'input', 'textarea'])
+
+/** Index just past the `>` that closes the tag opened at `start`, skipping quotes and `{{ }}`. */
+function tagEnd(source, start) {
+  let quote = null
+  for (let i = start; i < source.length; i++) {
+    const c = source[i]
+    if (quote) {
+      if (c === quote) quote = null
+    } else if (c === '"' || c === "'") {
+      quote = c
+    } else if (c === '{' && source[i + 1] === '{') {
+      const close = source.indexOf('}}', i + 2)
+      if (close === -1) return -1
+      i = close + 1
+    } else if (c === '>') {
+      return i + 1
+    }
+  }
+  return -1
+}
+
+/** Index just past the value that starts with the quote at `start`, skipping `{{ }}`. */
+function valueEnd(source, start) {
+  const quote = source[start]
+  for (let i = start + 1; i < source.length; i++) {
+    if (source[i] === '{' && source[i + 1] === '{') {
+      const close = source.indexOf('}}', i + 2)
+      if (close === -1) return -1
+      i = close + 1
+    } else if (source[i] === quote) {
+      return i + 1
+    }
+  }
+  return -1
+}
+
+/** Appends the mark to the element's own `class` attribute, or adds one. */
+function addClass(attributes) {
+  const attribute = /\s([^\s=]+)\s*(=\s*)?/g
+  let m
+  while ((m = attribute.exec(attributes))) {
+    if (!m[2]) continue
+    const start = m.index + m[0].length
+    const quoted = attributes[start] === '"' || attributes[start] === "'"
+    const end = quoted ? valueEnd(attributes, start) : attributes.slice(start).search(/\s|$/) + start
+    if (end === -1) break
+    if (m[1] === 'class' && quoted) {
+      return `${attributes.slice(0, end - 1)} ${MARK_CLASS}${attributes.slice(end - 1)}`
+    }
+    attribute.lastIndex = end
+  }
+  return `${attributes} class="${MARK_CLASS}"`
+}
+
+/**
+ * Returns the marked source. `fileKey` makes template ids unique across files. Source that is
+ * already marked comes back unchanged.
+ */
+function markWxml(source, fileKey) {
+  if (source.includes('data-fci=')) return source
+  const prefix = crypto.createHash('sha1').update(fileKey).digest('hex').slice(0, 6)
+  let out = ''
+  let i = 0
+  let counter = 0
+  while (i < source.length) {
+    const lt = source.indexOf('<', i)
+    if (lt === -1) {
+      out += source.slice(i)
+      break
+    }
+    out += source.slice(i, lt)
+    if (source.startsWith('<!--', lt)) {
+      const close = source.indexOf('-->', lt + 4)
+      const end = close === -1 ? source.length : close + 3
+      out += source.slice(lt, end)
+      i = end
+      continue
+    }
+    if (!/[a-zA-Z/]/.test(source[lt + 1] || '')) {
+      // A bare `<` in text, like `a < b`.
+      out += '<'
+      i = lt + 1
+      continue
+    }
+    const nameMatch = /^<([a-zA-Z][\w-]*)/.exec(source.slice(lt, lt + 64))
+    const end = nameMatch ? tagEnd(source, lt + nameMatch[0].length) : -1
+    if (!nameMatch || end === -1) {
+      // A closing tag, or something we do not understand: copy it untouched.
+      const gt = source.indexOf('>', lt)
+      const stop = gt === -1 ? source.length : gt + 1
+      out += source.slice(lt, stop)
+      i = stop
+      continue
+    }
+    const tag = nameMatch[1]
+    const selfClosing = source[end - 2] === '/'
+    let attributes = source.slice(lt + nameMatch[0].length, selfClosing ? end - 2 : end - 1)
+    if (!SKIP.has(tag)) {
+      attributes = addClass(attributes)
+      attributes += ` data-fci="${prefix}-${counter++}"`
+      if (NAMED.has(tag)) attributes += ` data-fcn="${tag}"`
+      if (!selfClosing) {
+        // Content that is only text up to this element's own closing tag.
+        const next = source.indexOf('<', end)
+        const text = source.slice(end, next === -1 ? source.length : next).trim()
+        if (text && source.startsWith(`</${tag}`, next) && !text.includes('"')) {
+          attributes += ` data-fct="${text.replace(/\s+/g, ' ')}"`
+        }
+      }
+    }
+    out += `<${tag}${attributes}${selfClosing ? '/>' : '>'}`
+    i = end
+    if (tag === 'wxs' && !selfClosing) {
+      // Inline script: copy it as it is, up to its closing tag.
+      const close = source.indexOf('</wxs>', i)
+      const stop = close === -1 ? source.length : close
+      out += source.slice(i, stop)
+      i = stop
+    }
+  }
+  return out
+}
+
+module.exports = { markWxml, MARK_CLASS }

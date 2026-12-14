@@ -1,0 +1,26 @@
+{
+  "name": "@flashcatcloud/miniprogram-session-replay",
+  "version": "0.2.4",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "miniprogram": "dist",
+  "bin": {
+    "flashcat-replay-mark": "bin/flashcat-replay-mark.js"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@flashcatcloud/miniprogram-core": "0.2.4",
+    "@flashcatcloud/miniprogram-platform": "0.2.4",
+    "@flashcatcloud/miniprogram-rum": "0.2.4",
+    "pako": "^2.1.0"
+  }
+}

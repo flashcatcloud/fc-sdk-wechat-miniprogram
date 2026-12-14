@@ -11,6 +11,10 @@ const packages = [
     directory: 'packages/miniprogram-rum',
     name: '@flashcatcloud/miniprogram-rum',
   },
+  {
+    directory: 'packages/miniprogram-session-replay',
+    name: '@flashcatcloud/miniprogram-session-replay',
+  },
 ]
 
 module.exports = {

@@ -20,6 +20,14 @@ export interface Strategy {
   setForcedSession: () => void
   getRemoteConfig: () => Record<string, unknown> | undefined
   getInitConfiguration: () => RumInitConfiguration | undefined
+  getInternalContext: () => RumInternalContext | undefined
+}
+
+/** Identifiers of what RUM is recording right now; undefined when the session is not tracked. */
+export interface RumInternalContext {
+  application_id: string
+  session_id: string
+  view?: { id: string; name: string }
 }
 
 export interface RumPublicApi {
@@ -35,6 +43,7 @@ export interface RumPublicApi {
   setForcedSession: () => void
   getRemoteConfig: () => Record<string, unknown> | undefined
   getInitConfiguration: () => RumInitConfiguration | undefined
+  getInternalContext: () => RumInternalContext | undefined
 }
 
 export function makeRumPublicApi(): RumPublicApi {
@@ -55,6 +64,7 @@ export function makeRumPublicApi(): RumPublicApi {
       setForcedSession: started.sessionManager.setForcedSession,
       getRemoteConfig: started.getRemoteConfig,
       getInitConfiguration: () => strategy.initConfiguration,
+      getInternalContext: started.getInternalContext,
     }
     strategy = nextStrategy
     return nextStrategy
@@ -73,6 +83,7 @@ export function makeRumPublicApi(): RumPublicApi {
     setForcedSession: monitor(() => strategy.setForcedSession()),
     getRemoteConfig: monitor(() => strategy.getRemoteConfig()),
     getInitConfiguration: monitor(() => strategy.getInitConfiguration()),
+    getInternalContext: monitor(() => strategy.getInternalContext()),
   }
 
   return rumPublicApi
