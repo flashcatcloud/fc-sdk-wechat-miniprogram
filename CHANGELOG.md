@@ -4,6 +4,19 @@ Releases up to 0.2.4 were not documented retroactively. This changelog starts wi
 
 Add one `## X.Y.Z` section per release, without a `v` prefix, containing user-facing changes only. The release workflow publishes that section as the GitHub Release notes and fails if the section is missing or empty.
 
+## 0.3.0
+
+### Added
+
+- `addError(error, context?)` takes a second argument with extra attributes for the error event. They are merged into the event's `context` over the global context set with `setGlobalContext`, and win on conflicting keys. The object is copied at the call, so later changes to it are not reported. Circular references, BigInt values and functions are turned into readable strings instead of dropping the event. Calls made before `init` keep their context.
+- When `error` is an `Error` instance, including a subclass, its `name` is reported as `error.type`. Set `this.name` in a subclass's constructor, otherwise the type is `Error`. Strings and other values carry no type; a value that is neither a string nor an `Error`, including a plain object with a `message`, is serialized into the message as `Provided ...`.
+
+### Changed
+
+- A failure inside an SDK method no longer throws into your code. Like the browser SDK, the error is logged with `console.error` and the call returns `undefined`.
+- For an `Error` whose `message`, `stack` or `name` is not a string, that property is ignored: the message becomes `Empty message` and no type is reported. Before, a non-string message without a stack made `addError` throw.
+- The earlier form `addError(message, 'custom', stack?)` still works. An `Error` passed in that form now also reports `error.type`.
+
 ## 0.2.5
 
 ### Fixed
