@@ -180,8 +180,11 @@ function sanitizeObjects(value: object): string {
 }
 
 function tryToApplyToJSON(value: unknown) {
+  if (!value || typeof value !== 'object') {
+    return value
+  }
   const object = value as ObjectWithToJsonMethod
-  if (object && typeof object.toJSON === 'function') {
+  if (typeof object.toJSON === 'function') {
     try {
       return object.toJSON()
     } catch {
