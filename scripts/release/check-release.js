@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const { packages } = require('./packages')
 
+const EXPECTED_REPO_URL = 'https://github.com/flashcatcloud/fc-sdk-wechat-miniprogram'
 const expectedVersion = process.argv[2]
 let releaseVersion = expectedVersion
 
@@ -51,6 +52,13 @@ for (const packageInfo of packages) {
 
   if (!Array.isArray(packageJson.files) || !packageJson.files.includes('dist')) {
     fail(`${packageJsonPath}: files must include dist`)
+  }
+
+  // npm Trusted Publishing provenance verification requires repository.url to match the source repo.
+  if (packageJson.repository?.url !== EXPECTED_REPO_URL || packageJson.repository?.directory !== packageInfo.directory) {
+    fail(
+      `${packageJsonPath}: repository must specify url ${EXPECTED_REPO_URL} and directory ${packageInfo.directory}`
+    )
   }
 }
 
