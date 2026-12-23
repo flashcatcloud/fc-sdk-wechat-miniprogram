@@ -177,7 +177,7 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     addError: errorCollection.addError,
     addProvidedError: errorCollection.addProvidedError,
     startPage: (name?: string) => {
-      if (!name) {
+      if (typeof name !== 'string' || !name) {
         return
       }
       pageCollection.startManualPage(name)

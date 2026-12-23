@@ -1,5 +1,5 @@
 import type { EndpointBuilder, HttpRequest, Payload } from '@flashcatcloud/miniprogram-core'
-import { newRetryState, sendWithRetryStrategy, persistPayload } from '@flashcatcloud/miniprogram-core'
+import { newRetryState, sendWithRetryStrategy, shouldRetryRequest, persistPayload } from '@flashcatcloud/miniprogram-core'
 import type { PlatformAdapter } from '../platform/types'
 import { markInternalRequest } from '../platform/internalRequest'
 
@@ -63,8 +63,14 @@ export function createHttpRequest(
   return {
     send: sendPayload,
     sendOnExit: (payload) => {
-      requestStrategy(payload, () => {
-        /* ignore */
+      requestStrategy(payload, (response) => {
+        // Persist exit payloads that fail transiently so the next launch can still deliver them.
+        if (shouldRetryRequest(response)) {
+          if (debug) {
+            console.warn('[FlashCat RUM][Warn] Exit request failed; payload persisted to local storage')
+          }
+          persistPayload(adapter, payload)
+        }
       })
     },
   }

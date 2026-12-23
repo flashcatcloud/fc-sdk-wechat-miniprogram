@@ -48,26 +48,63 @@ test('flushController accumulates bytes', () => {
   assert.ok(events.includes('size'))
 })
 
-test('flushController notifyAfterAddMessage resets timer', async () => {
-  const controller = createFlushController({ flushInterval: 50, batchBytesLimit: 1000 })
+test('flushController does not reset timer on subsequent messages', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const controller = createFlushController({ flushInterval: 15_000, batchBytesLimit: 1000 })
   const events: string[] = []
 
-  controller.flushObservable.subscribe((event) => {
+  const subscription = controller.flushObservable.subscribe((event) => {
     events.push(event.reason)
   })
 
-  // Keep resetting timer
-  controller.notifyAfterAddMessage()
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  controller.notifyAfterAddMessage()
-  await new Promise((resolve) => setTimeout(resolve, 30))
+  try {
+    controller.notifyAfterAddMessage(10)
+    t.mock.timers.tick(3_000)
+    controller.notifyAfterAddMessage(10)
+    t.mock.timers.tick(3_000)
+    controller.notifyAfterAddMessage(10)
+    t.mock.timers.tick(3_000)
+    controller.notifyAfterAddMessage(10)
+    t.mock.timers.tick(3_000)
+    controller.notifyAfterAddMessage(10)
+    assert.equal(events.length, 0)
 
-  // Timer should not have fired yet
-  assert.equal(events.filter((e) => e === 'timer').length, 0)
+    // Total elapsed reaches 15s since the first message: the batch must flush despite 3s arrivals.
+    t.mock.timers.tick(3_000)
+    assert.deepEqual(events, ['timer'])
 
-  // Wait for timer to fire
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.ok(events.includes('timer'))
+    // No extra flush fires while the batch stays empty.
+    t.mock.timers.tick(30_000)
+    assert.deepEqual(events, ['timer'])
+
+    // Adding a new message after the flush starts a fresh timer for the next batch.
+    controller.notifyAfterAddMessage(10)
+    t.mock.timers.tick(15_000)
+    assert.deepEqual(events, ['timer', 'timer'])
+  } finally {
+    subscription.unsubscribe()
+  }
+})
+
+test('flushController cancels timer after flushing on messages limit', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const controller = createFlushController({ flushInterval: 15_000, batchBytesLimit: 1000, messagesLimit: 2 })
+  const events: string[] = []
+
+  const subscription = controller.flushObservable.subscribe((event) => {
+    events.push(event.reason)
+  })
+
+  try {
+    controller.notifyAfterAddMessage(10)
+    controller.notifyAfterAddMessage(10)
+    assert.deepEqual(events, ['messages_limit'])
+
+    t.mock.timers.tick(30_000)
+    assert.deepEqual(events, ['messages_limit'])
+  } finally {
+    subscription.unsubscribe()
+  }
 })
 
 test('flushController notifyAfterAddMessage adds delta bytes', () => {

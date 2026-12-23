@@ -126,7 +126,7 @@ function retryQueuedPayloads(
   }
 }
 
-function shouldRetryRequest(response: HttpResponse) {
+export function shouldRetryRequest(response: HttpResponse) {
   return (
     response.status === 0 || // Network error
     response.status === 408 || // Timeout
