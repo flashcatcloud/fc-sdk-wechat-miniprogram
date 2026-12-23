@@ -4,6 +4,15 @@ Releases up to 0.2.4 were not documented retroactively. This changelog starts wi
 
 Add one `## X.Y.Z` section per release, without a `v` prefix, containing user-facing changes only. The release workflow publishes that section as the GitHub Release notes and fails if the section is missing or empty.
 
+## 0.3.1
+
+### Fixed
+
+- Periodic telemetry flush now runs on a fixed 15-second interval from the first queued message instead of resetting the timer on every new message. Previously, periodic page updates could keep the timer from firing until the batch hit its message/byte limit or the mini program moved to the background, risking data loss on short visits.
+- Exit flushes (`onAppHide`) now persist failed payloads to local storage when the request fails with a retryable error (network failure, 408, 429, or 5xx) so they are delivered on the next launch.
+- Event serialization no longer invokes `toJSON()` on primitive values, preventing host overrides on `Number/String/Boolean.prototype.toJSON` from mutating reported attributes.
+- `startPage()` now ignores non-string page names instead of emitting malformed view names.
+
 ## 0.3.0
 
 ### Added
