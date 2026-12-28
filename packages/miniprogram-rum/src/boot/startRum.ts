@@ -141,6 +141,7 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
   const globalContext = startGlobalContext()
   const userContext = startUserContext()
   let replayStateProvider: ((sessionId: string) => RumReplayState) | undefined
+  let replayErrorHandler: ((sessionId: string) => boolean) | undefined
 
   const rumAssembly = startRumAssembly({
     lifeCycle,
@@ -152,6 +153,7 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     findPage: pageCollection.findPage,
     getReplayState: (sessionId) =>
       replayStateProvider ? replayStateProvider(sessionId) : { hasReplay: false, sampledForReplay: false },
+    onErrorAccepted: (sessionId) => (replayErrorHandler ? replayErrorHandler(sessionId) : false),
     adapter,
   })
 
@@ -175,6 +177,7 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     lifeCycle,
     sessionManager,
     getRemoteConfig: remoteConfigurationController.getRemoteConfig,
+    getReplayRemoteConfig: remoteConfigurationController.getReplayConfiguration,
     getInternalContext: () => {
       const session = sessionManager.findSession()
       if (!session || !session.isTracked) {
@@ -189,6 +192,9 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     },
     setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => {
       replayStateProvider = provider
+    },
+    setReplayErrorHandler: (handler: (sessionId: string) => boolean) => {
+      replayErrorHandler = handler
     },
     globalContext,
     userContext,

@@ -1,6 +1,6 @@
 import { createEndpointBuilder, monitor } from '@flashcatcloud/miniprogram-core'
 import { getDefaultAdapter } from '@flashcatcloud/miniprogram-platform'
-import type { RumPublicApi } from '@flashcatcloud/miniprogram-rum'
+import type { RemotePrivacyLevel, RumPublicApi } from '@flashcatcloud/miniprogram-rum'
 import { queryMarkedNodes, viewportSize } from './domain/capture'
 import type { RumView } from './domain/segmentRecorder'
 import { SegmentRecorder } from './domain/segmentRecorder'
@@ -19,6 +19,8 @@ declare const wx: {
 export interface SessionReplayInitConfiguration {
   /** Share of RUM-tracked sessions to record, 0–100. Default 20. */
   sessionReplaySampleRate?: number
+  /** Record unsampled sessions into a 60s local buffer and upload only if an error occurs. Default false. */
+  sessionReplayOnError?: boolean
   /** How much text to hide. Default `mask-all`. */
   textAndInputPrivacy?: TextAndInputPrivacy
   /** Replace all images with placeholders even when text is unmasked. Defaults to `textAndInputPrivacy === 'mask-all'`. */
@@ -45,6 +47,7 @@ const QUERY_TIMEOUT_MS = 5000
 const ACTIVITY_CAPTURE_DELAY_MS = 80
 const PAGE_SHOW_CAPTURE_DELAY_MS = 50
 const SEGMENT_DURATION_MS = 5000
+const MAX_RELEASED_SESSIONS = 8
 const TAP_EVENTS = new Set(['tap', 'longpress', 'longtap'])
 
 function clampNumber(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -52,6 +55,20 @@ function clampNumber(value: number | undefined, fallback: number, min: number, m
     return fallback
   }
   return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+/** Maps remote configuration's cross-platform privacy levels onto miniprogram replay privacy. */
+export function mapRemotePrivacyLevel(level: RemotePrivacyLevel | undefined): TextAndInputPrivacy | undefined {
+  switch (level) {
+    case 'mask':
+      return 'mask-all'
+    case 'mask-user-input':
+      return 'mask-all-inputs'
+    case 'allow':
+      return 'mask-sensitive-inputs'
+    default:
+      return undefined
+  }
 }
 
 /** Whether a session is recorded: drawn once from its id, so every launch agrees. */
@@ -75,8 +92,8 @@ export interface CaptureControllerDeps {
   queryNodes: (page: unknown, callback: (nodes: QueriedNode[]) => void) => void
   onScreen: (screen: ReturnType<typeof buildScreen>) => boolean
   flush: () => void
-  privacy: TextAndInputPrivacy
-  maskImages: boolean
+  getPrivacy: () => TextAndInputPrivacy
+  getMaskImages: () => boolean
   captureIntervalMs: number
   maxWireframes: number
   now?: () => number
@@ -214,8 +231,8 @@ export function createCaptureController(deps: CaptureControllerDeps): CaptureCon
         idsViewId = expectedView.viewId
       }
 
-      const screen = buildScreen(nodes, deps.getViewport(), deps.privacy, ids, {
-        maskImages: deps.maskImages,
+      const screen = buildScreen(nodes, deps.getViewport(), deps.getPrivacy(), ids, {
+        maskImages: deps.getMaskImages(),
         maxWireframes: deps.maxWireframes,
       })
       const changed = deps.onScreen(screen)
@@ -284,18 +301,35 @@ function startSessionReplay(
   rumConfiguration: NonNullable<ReturnType<RumPublicApi['getInitConfiguration']>>,
   configuration: SessionReplayInitConfiguration,
 ) {
-  const sampleRate = clampNumber(configuration.sessionReplaySampleRate, DEFAULT_SAMPLE_RATE, 0, 100)
-  const privacy = configuration.textAndInputPrivacy ?? 'mask-all'
-  const maskImages = configuration.maskImages ?? privacy === 'mask-all'
+  const localSampleRate = clampNumber(configuration.sessionReplaySampleRate, DEFAULT_SAMPLE_RATE, 0, 100)
+  const localReplayOnError = configuration.sessionReplayOnError ?? false
+  const localPrivacy = configuration.textAndInputPrivacy ?? 'mask-all'
   const captureIntervalMs = clampNumber(configuration.captureIntervalMs, DEFAULT_CAPTURE_INTERVAL_MS, 100, 5000)
   const maxWireframes = clampNumber(configuration.maxWireframes, DEFAULT_MAX_WIREFRAMES, 20, 500)
 
-  // Mark RUM events (views, errors, actions, resources) with replay status so console
-  // replay timelines and error-to-replay links include events from sampled sessions.
-  rum.setReplayStateProvider?.((sessionId) => {
-    const sampled = isSessionSampled(sessionId, sampleRate)
-    return { hasReplay: sampled, sampledForReplay: sampled }
-  })
+  const effectiveConfig = () => {
+    const remote = rum.getReplayRemoteConfig?.()
+    const sampleRate = clampNumber(remote?.sessionReplaySampleRate, localSampleRate, 0, 100)
+    const replayOnError = typeof remote?.sessionReplayOnError === 'boolean'
+      ? remote.sessionReplayOnError
+      : localReplayOnError
+    const remotePrivacy = mapRemotePrivacyLevel(remote?.defaultPrivacyLevel)
+    const privacy = remotePrivacy ?? localPrivacy
+    // A remote `mask` override always masks images too so emergency privacy switches cannot be bypassed.
+    const maskImages = remotePrivacy === 'mask-all' ? true : (configuration.maskImages ?? privacy === 'mask-all')
+    return { sampleRate, replayOnError, privacy, maskImages }
+  }
+
+  const releasedSessions = new Set<string>()
+  const markReleased = (sessionId: string) => {
+    releasedSessions.add(sessionId)
+    if (releasedSessions.size > MAX_RELEASED_SESSIONS) {
+      const oldest = releasedSessions.values().next().value
+      if (oldest !== undefined) {
+        releasedSessions.delete(oldest)
+      }
+    }
+  }
 
   const tags = (['service', 'env', 'version'] as const)
     .filter((name) => rumConfiguration[name])
@@ -308,12 +342,58 @@ function startSessionReplay(
 
   const currentView = (): RumView | undefined => {
     const context = rum.getInternalContext()
-    if (!context || !context.view || !isSessionSampled(context.session_id, sampleRate)) {
+    if (!context || !context.view) {
       return undefined
     }
-    return { applicationId: context.application_id, sessionId: context.session_id, viewId: context.view.id }
+    const cfg = effectiveConfig()
+    // Kill-switch: when both sampleRate is 0 and replayOnError is disabled, stop even previously released sessions.
+    if (cfg.sampleRate <= 0 && !cfg.replayOnError) {
+      return undefined
+    }
+    const sampled = isSessionSampled(context.session_id, cfg.sampleRate)
+    const released = releasedSessions.has(context.session_id)
+    if (!sampled && !released && !cfg.replayOnError) {
+      return undefined
+    }
+    return {
+      applicationId: context.application_id,
+      sessionId: context.session_id,
+      viewId: context.view.id,
+      withheld: !sampled && !released,
+    }
   }
   const recorder = new SegmentRecorder(currentView, (segment) => uploader.enqueue(segment))
+
+  // Mark RUM events (views, errors, actions, resources) with replay status so console
+  // replay timelines and error-to-replay links include events from sampled or released sessions.
+  rum.setReplayStateProvider?.((sessionId) => {
+    const cfg = effectiveConfig()
+    if (cfg.sampleRate <= 0 && !cfg.replayOnError) {
+      return { hasReplay: false, sampledForReplay: false }
+    }
+    const sampled = isSessionSampled(sessionId, cfg.sampleRate)
+    return { hasReplay: sampled || releasedSessions.has(sessionId), sampledForReplay: sampled }
+  })
+
+  // Release the 60s rolling buffer when an accepted error occurs in a withheld session.
+  rum.setReplayErrorHandler?.((sessionId) => {
+    const cfg = effectiveConfig()
+    if (cfg.sampleRate <= 0 && !cfg.replayOnError) {
+      return false
+    }
+    if (isSessionSampled(sessionId, cfg.sampleRate) || releasedSessions.has(sessionId)) {
+      return true
+    }
+    if (!cfg.replayOnError) {
+      return false
+    }
+    // Release before marking so expired historical sessions that hold no buffer do not get phantom has_replay.
+    if (!recorder.release(sessionId)) {
+      return false
+    }
+    markReleased(sessionId)
+    return true
+  })
 
   let appHidden = false
   const controller = createCaptureController({
@@ -323,8 +403,8 @@ function startSessionReplay(
     queryNodes: (page, cb) => queryMarkedNodes(page, monitor(cb)),
     onScreen: (screen) => recorder.onScreen(screen),
     flush: () => recorder.flush(),
-    privacy,
-    maskImages,
+    getPrivacy: () => effectiveConfig().privacy,
+    getMaskImages: () => effectiveConfig().maskImages,
     captureIntervalMs,
     maxWireframes,
   })
@@ -347,6 +427,11 @@ function startSessionReplay(
       controller.notifyInteraction()
     }
   })
+
+  const captureTapHandler = function (this: unknown, event: unknown) {
+    onEvent(event)
+  }
+  ;(captureTapHandler as any).__flashcatReplay = true
 
   const wrapHandlers = (methods: Record<string, any> | undefined, skip: Set<string>) => {
     if (!methods) {
@@ -399,6 +484,9 @@ function startSessionReplay(
   // eslint-disable-next-line no-global-assign
   Page = (options: Record<string, any>) => {
     wrapHandlers(options, PAGE_HOOKS)
+    if (!('__fcReplayTap' in options)) {
+      options.__fcReplayTap = captureTapHandler
+    }
     for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
       wrapHook(options, hook, run)
     }
@@ -408,12 +496,16 @@ function startSessionReplay(
   const originalComponent = Component
   // eslint-disable-next-line no-global-assign
   Component = (options: Record<string, any>) => {
+    if (!options.methods || typeof options.methods !== 'object') {
+      options.methods = {}
+    }
     wrapHandlers(options.methods, PAGE_HOOKS)
-    if (options.methods && typeof options.methods === 'object') {
-      for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
-        if (typeof options.methods[hook] === 'function') {
-          wrapHook(options.methods, hook, run)
-        }
+    if (!('__fcReplayTap' in options.methods)) {
+      options.methods.__fcReplayTap = captureTapHandler
+    }
+    for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
+      if (typeof options.methods[hook] === 'function') {
+        wrapHook(options.methods, hook, run)
       }
     }
     return originalComponent(options)

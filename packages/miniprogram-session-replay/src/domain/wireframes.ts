@@ -46,6 +46,7 @@ export interface Screen {
 /** What `fields()` returns for one node. */
 export interface QueriedNode {
   dataset?: Record<string, unknown>
+  mark?: Record<string, unknown>
   left: number
   top: number
   width: number
@@ -178,6 +179,36 @@ function imageModeOf(mode: unknown): string | undefined {
   return NON_DEFAULT_IMAGE_MODES.has(mode) ? mode : undefined
 }
 
+type Bounds = { left: number; top: number; right: number; bottom: number }
+const EMPTY_BOUNDS: Bounds = { left: 0, top: 0, right: 0, bottom: 0 }
+
+/** Picks the enclosing scroll-view bounds when a wx:for template renders multiple scroll-view instances. */
+function pickScrollBounds(candidates: Bounds[] | undefined, node: QueriedNode): Bounds | undefined {
+  if (!candidates || candidates.length === 0) {
+    return undefined
+  }
+  if (candidates.length === 1) {
+    return candidates[0]
+  }
+  const cx = node.left + node.width / 2
+  const cy = node.top + node.height / 2
+  let best = candidates[candidates.length - 1]
+  let bestDist = Infinity
+  for (const b of candidates) {
+    const dx = cx < b.left ? b.left - cx : cx > b.right ? cx - b.right : 0
+    const dy = cy < b.top ? b.top - cy : cy > b.bottom ? cy - b.bottom : 0
+    const dist = dx + dy
+    if (dist === 0) {
+      return b
+    }
+    if (dist < bestDist) {
+      bestDist = dist
+      best = b
+    }
+  }
+  return best
+}
+
 /**
  * Builds the wireframes of one capture. `nodes` come in document order; nodes outside
  * the viewport are dropped and nodes cut by its edge carry a clip.
@@ -193,6 +224,16 @@ export function buildScreen(
   const maxWireframes = options.maxWireframes ?? DEFAULT_MAX_WIREFRAMES
   const wireframes: Wireframe[] = []
   const occurrences = new Map<string, number>()
+  const scrollBounds = new Map<string, Bounds[]>()
+
+  const recordScroll = (id: string, bounds: Bounds) => {
+    let list = scrollBounds.get(id)
+    if (!list) {
+      list = []
+      scrollBounds.set(id, list)
+    }
+    list.push(bounds)
+  }
 
   for (const node of nodes) {
     if (wireframes.length >= maxWireframes) {
@@ -202,27 +243,52 @@ export function buildScreen(
     if (templateId === undefined) {
       continue
     }
+    const tag = node.dataset?.fcn === undefined ? undefined : String(node.dataset.fcn)
     const occurrence = occurrences.get(templateId) ?? 0
     occurrences.set(templateId, occurrence + 1)
+
+    // Nested scroll-views receive their parent scroll-view id via `data-fcp` because WeChat's
+    // `mark:fcsv` overrides the outer scroll-view's mark with the inner one's own id.
+    const rawParentScroll = tag === 'scroll-view'
+      ? node.dataset?.fcp
+      : (node.mark?.fcsv !== templateId ? node.mark?.fcsv : undefined)
+    const parentScrollId = typeof rawParentScroll === 'string' && rawParentScroll !== templateId
+      ? rawParentScroll
+      : undefined
+    const parentScroll = pickScrollBounds(parentScrollId ? scrollBounds.get(parentScrollId) : undefined, node)
+    const minLeft = parentScroll ? Math.max(0, parentScroll.left) : 0
+    const minTop = parentScroll ? Math.max(0, parentScroll.top) : 0
+    const maxRight = parentScroll ? Math.min(viewport.width, parentScroll.right) : viewport.width
+    const maxBottom = parentScroll ? Math.min(viewport.height, parentScroll.bottom) : viewport.height
+
     const opacity = px(node.opacity === undefined ? 1 : node.opacity)
-    if (node.visibility === 'hidden' || opacity <= 0 || node.width <= 0 || node.height <= 0) {
-      continue
-    }
     const x = node.left
     const y = node.top
     const clip = {
-      top: Math.max(0, -y),
-      bottom: Math.max(0, y + node.height - viewport.height),
-      left: Math.max(0, -x),
-      right: Math.max(0, x + node.width - viewport.width),
+      top: Math.max(0, minTop - y),
+      bottom: Math.max(0, y + node.height - maxBottom),
+      left: Math.max(0, minLeft - x),
+      right: Math.max(0, x + node.width - maxRight),
     }
-    if (clip.top + clip.bottom >= node.height || clip.left + clip.right >= node.width) {
+    const hidden = node.visibility === 'hidden' || opacity <= 0 || node.width <= 0 || node.height <= 0 ||
+      clip.top + clip.bottom >= node.height || clip.left + clip.right >= node.width
+    if (hidden) {
+      if (tag === 'scroll-view') {
+        recordScroll(templateId, EMPTY_BOUNDS)
+      }
       continue
+    }
+    if (tag === 'scroll-view') {
+      recordScroll(templateId, {
+        left: Math.max(minLeft, x),
+        top: Math.max(minTop, y),
+        right: Math.min(maxRight, x + node.width),
+        bottom: Math.min(maxBottom, y + node.height),
+      })
     }
     const clipped = clip.top + clip.bottom + clip.left + clip.right > 0 ? clip : undefined
     const base = ids.idOf(templateId, occurrence) * 2
     const frame = { x, y, width: node.width, height: node.height, ...(clipped ? { clip: clipped } : {}) }
-    const tag = node.dataset?.fcn === undefined ? undefined : String(node.dataset.fcn)
 
     if (tag === 'image') {
       const imageUrl = maskImages ? undefined : toSafeImageUrl(node.src)

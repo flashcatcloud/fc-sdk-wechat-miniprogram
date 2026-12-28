@@ -86,6 +86,7 @@ export function startRumAssembly({
   getCurrentPage,
   findPage,
   getReplayState,
+  onErrorAccepted,
   adapter,
 }: {
   lifeCycle: LifeCycle
@@ -96,6 +97,7 @@ export function startRumAssembly({
   getCurrentPage: () => PageHistoryEntry | undefined
   findPage?: (time: number) => PageHistoryEntry | undefined
   getReplayState?: (sessionId: string) => RumReplayState
+  onErrorAccepted?: (sessionId: string) => boolean
   adapter: PlatformAdapter
 }) {
   const eventRateLimiters = new Map<RumEventType, EventRateLimiter>()
@@ -218,6 +220,11 @@ export function startRumAssembly({
 
     const allow = configuration.beforeSend ? configuration.beforeSend(rumEvent) !== false : true
     if (allow) {
+      // Trigger on-error replay release only after beforeSend accepts the error, and flip
+      // has_replay on the triggering error event itself so the console links them.
+      if (rumEvent.type === 'error' && onErrorAccepted?.(session.id)) {
+        rumEvent.session.has_replay = true
+      }
       lifeCycle.notify(LifeCycleEventType.RUM_EVENT_COLLECTED, rumEvent)
     }
   })

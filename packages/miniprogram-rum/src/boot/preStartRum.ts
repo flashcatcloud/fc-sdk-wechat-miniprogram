@@ -41,9 +41,11 @@ export function createPreStartStrategy(
     stopSession: () => buffer.push((strategy) => strategy.stopSession()),
     setForcedSession: () => buffer.push((strategy) => strategy.setForcedSession()),
     getRemoteConfig: () => undefined,
+    getReplayRemoteConfig: () => ({}),
     getInitConfiguration: () => initConfiguration,
     getInternalContext: () => undefined,
     setReplayStateProvider: (provider) => buffer.push((strategy) => strategy.setReplayStateProvider(provider)),
+    setReplayErrorHandler: (handler) => buffer.push((strategy) => strategy.setReplayErrorHandler(handler)),
   }
 
   return preStartStrategy

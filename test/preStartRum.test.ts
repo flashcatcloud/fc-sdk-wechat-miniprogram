@@ -97,9 +97,11 @@ function createTestApi(adapter: TestAdapter) {
       stopSession: () => started!.sessionManager.expire(),
       setForcedSession: started.sessionManager.setForcedSession,
       getRemoteConfig: started.getRemoteConfig,
+      getReplayRemoteConfig: started.getReplayRemoteConfig,
       getInitConfiguration: () => strategy.initConfiguration,
       getInternalContext: started.getInternalContext,
       setReplayStateProvider: started.setReplayStateProvider,
+      setReplayErrorHandler: started.setReplayErrorHandler,
     }
     strategy = nextStrategy
     return nextStrategy

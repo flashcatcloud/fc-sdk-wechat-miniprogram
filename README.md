@@ -157,7 +157,7 @@ SDK 通过以下机制实现自动追踪，**无需手动关联 APP 事件**：
 | `env`                        | string            | ❌   | -                        | 环境（dev/test/prod）                                     |
 | `version`                    | string            | ❌   | -                        | 应用版本号                                                |
 | `sessionSampleRate`          | number            | ❌   | 100                      | 会话采样率（0-100）                                       |
-| `remoteConfigurationEnabled` | boolean           | ❌   | false                    | 是否启用远程配置（会话采样率与 `custom`）                 |
+| `remoteConfigurationEnabled` | boolean           | ❌   | false                    | 是否启用远程配置（会话/回放采样率、隐私等级与 `custom`）  |
 | `beforeSampling`             | function          | ❌   | -                        | 创建新 Session 前同步调整采样率                           |
 | `flushInterval`              | number            | ❌   | 15000                    | 上报间隔（毫秒）                                          |
 | `trackPages`                 | boolean           | ❌   | true                     | 是否追踪页面                                              |
@@ -172,7 +172,7 @@ SDK 通过以下机制实现自动追踪，**无需手动关联 APP 事件**：
 
 设置 `remoteConfigurationEnabled: true` 后，SDK 会在初始化时同步读取上次缓存的有效配置，并在初始化完成后及每次新 Session 创建时异步请求 `/api/v2/rum/config`。同一时刻只保留一条包含重试在内的请求链；配置请求不阻塞初始化和事件采集，也不会被记录为 RUM resource 或 error 事件。
 
-远程配置只消费两个字段：`rum.sessionSampleRate` 和顶层 `custom`；追踪采样率、回放采样率和隐私等级等字段会被忽略。
+远程配置消费 `rum.sessionSampleRate`、`rum.sessionReplaySampleRate`、`rum.sessionReplayOnError`、`rum.defaultPrivacyLevel` 和顶层 `custom`；追踪采样率等其余字段会被忽略。
 
 会话采样只在创建 Session 时执行一次：
 
@@ -274,13 +274,33 @@ flashcatRum.stopSession() // 结束当前 Session，之后创建的新 Session �
 
 `@flashcatcloud/miniprogram-session-replay` 把页面录成线框（方块、颜色、文字的位置，不是截图），和 RUM 会话一起在控制台回放，格式与 Android / iOS / 鸿蒙 SDK 相同。
 
-**1. 构建时标记 WXML。** 小程序的逻辑层读不到页面结构，只能按 class 查询节点，所以要先给每个标签加上标记。在**构建产物或 CI 里的副本**上运行（含 `miniprogram_npm`），不要在源码上运行：
+**1. 构建时标记 WXML。** 小程序的逻辑层读不到页面结构，只能按 class 查询节点，所以要先在本地构建产物中给每个标签加上标记（**不会上传任何源码**）。
+
+- **原生微信项目**：在**构建产物或 CI 里的副本**上运行（含 `miniprogram_npm`），不要在源码上运行：
 
 ```bash
 npx flashcat-replay-mark ./dist
 ```
 
-它给每个元素加 class `fc-r` 和模板编号 `data-fci`，把纯文字内容复制到 `data-fct`，给图片、视频、输入框等加 `data-fcn`。重复运行不会重复标记。没有标记的节点不会被录到。
+- **Taro 4（Webpack 5）**：在 `config/index.ts` 的 `plugins` 中添加（开发 watch 和构建自动生效）：
+
+```ts
+plugins: [
+  [require.resolve('@flashcatcloud/miniprogram-session-replay/plugins/taro'), {}],
+]
+```
+
+- **uni-app Vue 3（Vite）**：在 `vite.config.ts` 中添加：
+
+```ts
+import { flashcatReplayVitePlugin } from '@flashcatcloud/miniprogram-session-replay/plugins/vite'
+
+export default defineConfig({
+  plugins: [uni(), flashcatReplayVitePlugin()],
+})
+```
+
+它给每个元素加 class `fc-r` 和模板编号 `data-fci`，把纯文字内容复制到 `data-fct`，给图片、视频、输入框、`scroll-view` 等加 `data-fcn` / `mark:fcsv`，并在顶层节点注入 `capture-bind:tap` 以捕获未绑定事件的点击。重复运行不会重复标记；没有标记的节点不会被录到。
 
 **2. 在 RUM 之后、任何 `Page()` / `Component()` 之前启用：**
 
@@ -291,6 +311,7 @@ const { flashcatSessionReplay } = require('@flashcatcloud/miniprogram-session-re
 flashcatRum.init({ /* ... */ })
 flashcatSessionReplay.init(flashcatRum, {
   sessionReplaySampleRate: 20, // 在 RUM 采集的会话里再录 20%，默认 20
+  sessionReplayOnError: false, // 未抽中的会话在本地保留 60s 滚动缓冲，发生错误时自动上传
   textAndInputPrivacy: 'mask-all', // 'mask-all'（默认）| 'mask-all-inputs' | 'mask-sensitive-inputs'
   // maskImages: false, // 是否强制将所有图片显示为占位块，默认跟随 mask-all
   // captureIntervalMs: 400, // 采集轮询基础间隔（100~5000ms），默认 400
@@ -298,10 +319,11 @@ flashcatSessionReplay.init(flashcatRum, {
 })
 ```
 
+- **远程配置**：开启 `remoteConfigurationEnabled: true` 后，可在控制台动态下发 `sessionReplaySampleRate`、`sessionReplayOnError` 与 `defaultPrivacyLevel`，无需重新发版小程序即可实时调整或止血。
 - `mask-all`：所有文字替换成 `x`，所有图片显示为占位块；`mask-all-inputs`：只遮输入框；`mask-sensitive-inputs`：只遮密码、身份证号等输入框。
 - 非 `mask-all` 模式下，公网 `https://` `<image>` 图片会直接按原图地址还原展示；小程序包内相对路径图片、视频、canvas、地图、web-view 显示为占位块。
 - 采用单飞行自适应轮询采集（默认 400ms，画面静止自动退避到 1500ms，慢设备查询耗时高时自动降频），不额外挂载 `onPageScroll` 或包装 `setData`；每 5 秒上传一段，切后台暂停并刷新。
-- 限制：仅复制纯文字节点的文本，文字与子标签混排时（如 `<view>总价 <text>{{p}}</text> 元</view>`）仅录子标签内的文字；原生导航栏和 tabBar 不在页面里，录不到；`scroll-view` 内部滚出可视区的内容按屏幕边界裁剪，不按 `scroll-view` 边界。
+- 限制：仅复制纯文字节点的文本，文字与子标签混排时（如 `<view>总价 <text>{{p}}</text> 元</view>`）仅录子标签内的文字；原生导航栏和 tabBar 不在页面里，录不到。
 
 ## 调试
 

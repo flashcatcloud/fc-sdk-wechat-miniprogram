@@ -12,8 +12,14 @@ import type { QueriedNode, Screen, Wireframe } from '../packages/miniprogram-ses
 import { SegmentRecorder } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
 import type { RumView, Segment } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
 import { buildReplayBody, encodeUtf8 } from '../packages/miniprogram-session-replay/src/transport/segmentUploader'
-import { createCaptureController, isSessionSampled, makeSessionReplayPublicApi } from '../packages/miniprogram-session-replay/src/sessionReplay'
+import {
+  createCaptureController,
+  isSessionSampled,
+  makeSessionReplayPublicApi,
+  mapRemotePrivacyLevel,
+} from '../packages/miniprogram-session-replay/src/sessionReplay'
 import { startRumAssembly } from '../packages/miniprogram-rum/src/domain/assembly'
+import { createRemoteConfigurationController } from '../packages/miniprogram-rum/src/domain/configuration/remoteConfiguration'
 import { LifeCycle, LifeCycleEventType } from '../packages/miniprogram-rum/src/domain/lifeCycle'
 import { startGlobalContext } from '../packages/miniprogram-rum/src/domain/contexts/globalContext'
 import { startUserContext } from '../packages/miniprogram-rum/src/domain/contexts/userContext'
@@ -21,6 +27,10 @@ import type { RumEvent } from '../packages/miniprogram-rum/src/rumEvent.types'
 import type { RumReplayState } from '../packages/miniprogram-rum/src/domain/assembly'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { markWxml } = require('../packages/miniprogram-session-replay/bin/markWxml')
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const flashcatReplayTaroPlugin = require('../packages/miniprogram-session-replay/plugins/taro')
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { flashcatReplayVitePlugin } = require('../packages/miniprogram-session-replay/plugins/vite')
 
 const VIEWPORT = { width: 390, height: 600 }
 
@@ -340,8 +350,8 @@ test('createCaptureController drops stale async capture after route change', () 
       return true
     },
     flush: () => {},
-    privacy: 'mask-all',
-    maskImages: true,
+    getPrivacy: () => 'mask-all',
+    getMaskImages: () => true,
     captureIntervalMs: 400,
     maxWireframes: 250,
     now: () => clock.nowMs,
@@ -384,8 +394,8 @@ test('createCaptureController enforces single in-flight, idle backoff, and slow-
     queryNodes: (_p, cb) => pending.push(cb),
     onScreen: () => changed,
     flush: () => {},
-    privacy: 'mask-all',
-    maskImages: true,
+    getPrivacy: () => 'mask-all',
+    getMaskImages: () => true,
     captureIntervalMs: 400,
     maxWireframes: 250,
     now: () => clock.nowMs,
@@ -440,8 +450,8 @@ test('createCaptureController recovers from dropped query callback and respects 
     queryNodes: (_p, cb) => pending.push(cb),
     onScreen: () => { recorded++; return true },
     flush: () => { flushed++ },
-    privacy: 'mask-all',
-    maskImages: true,
+    getPrivacy: () => 'mask-all',
+    getMaskImages: () => true,
     captureIntervalMs: 400,
     maxWireframes: 250,
     now: () => clock.nowMs,
@@ -489,7 +499,7 @@ test('markWxml marks elements, copies text including double quotes and leaves te
     '</view>',
   ].join('\n'), 'pages/index.wxml')
 
-  assert.match(marked, /<view class="card \{\{a > b \? 'x' : 'y'\}\} fc-r" data-fci="\w{6}-0">/)
+  assert.match(marked, /<view class="card \{\{a > b \? 'x' : 'y'\}\} fc-r" data-fci="\w{6}-0" capture-bind:tap="__fcReplayTap">/)
   assert.match(marked, /<text class="fc-r" data-fci="\w{6}-1" data-fct="\{\{ok \? '已' : '未'\}\}">/)
   assert.match(marked, /<text class="fc-r" data-fci="\w{6}-2" data-fct='\{\{ok \? "yes" : "no"\}\}'>/)
   assert.match(marked, /<text class="fc-r" data-fci="\w{6}-3" data-fct='\{\{a<b \? "lt" : "ge"\}\}'>/)
@@ -503,7 +513,7 @@ test('markWxml marks elements, copies text including double quotes and leaves te
 
   const tricky: string = markWxml('<wxs module="m">function f(a,b){return a<b}</wxs>\n<view title="x class=\'y\'" class="{{a?"b":"c"}}">a < b</view>', 'k')
   assert.match(tricky, /<wxs module="m">function f\(a,b\)\{return a<b\}<\/wxs>/)
-  assert.match(tricky, /<view title="x class='y'" class="\{\{a\?"b":"c"\}\} fc-r" data-fci="\w{6}-0" data-fct="a < b">a < b<\/view>/)
+  assert.match(tricky, /<view title="x class='y'" class="\{\{a\?"b":"c"\}\} fc-r" data-fci="\w{6}-0" capture-bind:tap="__fcReplayTap" data-fct="a < b">a < b<\/view>/)
   assert.equal(markWxml(marked, 'pages/index.wxml'), marked)
 })
 
@@ -613,4 +623,283 @@ test('sessionReplay.init registers replay state provider on RUM API', () => {
     timers.forEach((id) => clearTimeout(id))
     Object.assign(globals, saved)
   }
+})
+
+test('SegmentRecorder withholds segments for sessionReplayOnError, prunes past 60s, and releases on error', () => {
+  const h = new Harness()
+  h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v1', withheld: true }
+
+  // Segment 0 at t=1000..1100 (will expire past 60s window)
+  h.time = 1000
+  h.recorder.onScreen(screenOf('#1'))
+  h.time = 1100
+  h.recorder.flush()
+  assert.equal(h.uploaded.length, 0)
+
+  // Segment 1 at t=50000..50100 (within 60s window)
+  h.time = 50_000
+  h.recorder.onScreen(screenOf('#2'))
+  h.time = 50_100
+  h.recorder.flush()
+  assert.equal(h.uploaded.length, 0)
+
+  // Error fires at t=70000: segment 0 expired (70000 - 60000 = 10000 > 1100), segment 1 + pending ship cleanly
+  h.time = 70_000
+  h.recorder.onScreen(screenOf('#3'))
+  h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v1', withheld: false }
+  assert.equal(h.recorder.release('s1'), true)
+  assert.equal(h.uploaded.length, 2)
+  assert.deepEqual(h.uploaded.map((s) => s.index_in_view), [0, 1])
+
+  // Unreleased withheld segments are dropped when session changes without error
+  const h2 = new Harness()
+  h2.view = { applicationId: 'app', sessionId: 's-old', viewId: 'v1', withheld: true }
+  h2.recorder.onScreen(screenOf('#a'))
+  h2.recorder.flush()
+  h2.view = { applicationId: 'app', sessionId: 's-new', viewId: 'v2', withheld: true }
+  h2.recorder.onScreen(screenOf('#b'))
+  assert.equal(h2.recorder.release('s-old'), false)
+  assert.equal(h2.uploaded.length, 0)
+
+  // When all buffered segments expired past 60s, the released pending segment still starts at index_in_view = 0
+  const h3 = new Harness()
+  h3.view = { applicationId: 'app', sessionId: 's3', viewId: 'v1', withheld: true }
+  h3.time = 1000
+  h3.recorder.onScreen(screenOf('#1'))
+  h3.recorder.flush()
+  h3.time = 80_000
+  h3.recorder.onScreen(screenOf('#2'))
+  assert.equal(h3.recorder.release('s3'), true)
+  assert.equal(h3.uploaded.length, 1)
+  assert.equal(h3.uploaded[0].index_in_view, 0)
+})
+
+test('startRumAssembly triggers onErrorAccepted only after beforeSend accepts and marks error has_replay', () => {
+  const lifeCycle = new LifeCycle()
+  const collected: RumEvent[] = []
+  lifeCycle.subscribe(LifeCycleEventType.RUM_EVENT_COLLECTED, (e) => collected.push(e))
+
+  let allowSend = false
+  let released = 0
+  const assembly = startRumAssembly({
+    lifeCycle,
+    configuration: {
+      clientToken: 'token',
+      applicationId: 'app',
+      site: 'browser.flashcat.cloud',
+      sessionSampleRate: 100,
+      trackAnonymousUser: false,
+      eventRateLimiterThreshold: 100,
+      beforeSend: () => allowSend,
+    } as any,
+    sessionManager: {
+      findSession: () => ({ id: 's1', isTracked: true, createdAt: 1000, lastActivity: 1000 }),
+      renew: () => ({ id: 's1', isTracked: true, createdAt: 1000, lastActivity: 1000 }),
+      expand: () => undefined,
+      expire: () => undefined,
+      setForcedSession: () => undefined,
+    } as any,
+    globalContext: startGlobalContext(),
+    userContext: startUserContext(),
+    getCurrentPage: () => ({ id: 'v1', name: 'pages/index/index', startTime: 1000 }),
+    getReplayState: () => ({ hasReplay: false, sampledForReplay: false }),
+    onErrorAccepted: () => {
+      released++
+      return true
+    },
+    adapter: { getNetworkType: () => undefined, onNetworkStatusChange: () => undefined } as any,
+  })
+
+  try {
+    // Filtered error must not trigger replay release
+    lifeCycle.notify(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, {
+      date: 1000,
+      type: 'error',
+      error: { id: 'e1', message: 'ignored', source: 'custom' },
+    })
+    assert.equal(released, 0)
+    assert.equal(collected.length, 0)
+
+    // Accepted error triggers release and carries has_replay = true
+    allowSend = true
+    lifeCycle.notify(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, {
+      date: 2000,
+      type: 'error',
+      error: { id: 'e2', message: 'real', source: 'custom' },
+    })
+    assert.equal(released, 1)
+    assert.equal(collected.length, 1)
+    assert.equal(collected[0].session.has_replay, true)
+  } finally {
+    assembly.stop()
+  }
+})
+
+test('remoteConfiguration parses and persists replay knobs and mapRemotePrivacyLevel maps values', () => {
+  assert.equal(mapRemotePrivacyLevel('mask'), 'mask-all')
+  assert.equal(mapRemotePrivacyLevel('mask-user-input'), 'mask-all-inputs')
+  assert.equal(mapRemotePrivacyLevel('allow'), 'mask-sensitive-inputs')
+  assert.equal(mapRemotePrivacyLevel(undefined), undefined)
+
+  const storage = new Map<string, unknown>()
+  const requests: any[] = []
+  const adapter = {
+    request: (opts: any) => { requests.push(opts); return { abort: () => undefined } },
+    getStorageSync: (k: string) => storage.get(k),
+    setStorageSync: (k: string, v: unknown) => storage.set(k, v),
+    removeStorageSync: (k: string) => storage.delete(k),
+  } as any
+  const config = {
+    clientToken: 'tok',
+    applicationId: 'app-rc',
+    env: 'prod',
+    version: '1.0.0',
+    sessionSampleRate: 100,
+    remoteConfigurationEnabled: true,
+    remoteConfigurationSource: { site: 'browser.flashcat.cloud' },
+  } as any
+
+  const ctrl1 = createRemoteConfigurationController(adapter, config)
+  ctrl1.fetch(0)
+  assert.equal(requests.length, 1)
+  requests[0].success({
+    statusCode: 200,
+    header: { ETag: '"v2"' },
+    data: {
+      schema_version: 1,
+      version: 2,
+      enabled: true,
+      rum: {
+        sessionSampleRate: 80,
+        sessionReplaySampleRate: 15,
+        sessionReplayOnError: true,
+        defaultPrivacyLevel: 'mask-user-input',
+      },
+      custom: null,
+    },
+  })
+  assert.deepEqual(ctrl1.getReplayConfiguration(), {
+    sessionReplaySampleRate: 15,
+    sessionReplayOnError: true,
+    defaultPrivacyLevel: 'mask-user-input',
+  })
+  ctrl1.stop()
+
+  // Re-reading from persisted storage preserves replay knobs across launches
+  const ctrl2 = createRemoteConfigurationController(adapter, config)
+  assert.deepEqual(ctrl2.getReplayConfiguration(), {
+    sessionReplaySampleRate: 15,
+    sessionReplayOnError: true,
+    defaultPrivacyLevel: 'mask-user-input',
+  })
+  ctrl2.stop()
+
+  // Legacy v2 cache (predating replay knobs) drops ETag so upgrade fetches fresh 200 payload
+  const cacheKey = [...storage.keys()].find((k) => k.includes('_config_v2_'))!
+  storage.set(cacheKey, JSON.stringify({ formatVersion: 2, sessionSampleRate: 80, rcVersion: 2, etag: '"v2"' }))
+  const reqBefore = requests.length
+  const ctrl3 = createRemoteConfigurationController(adapter, config)
+  ctrl3.fetch(2)
+  assert.equal(requests.length, reqBefore + 1)
+  assert.equal(requests[reqBefore].header?.['If-None-Match'], undefined)
+  ctrl3.stop()
+})
+
+test('markWxml tags scroll-view with mark:fcsv and buildScreen clips descendants to scroll-view bounds', () => {
+  const marked: string = markWxml(
+    '<view><scroll-view scroll-y><view class="item">Row</view></scroll-view></view>',
+    'pages/list.wxml',
+  )
+  assert.match(marked, /<view class="fc-r" data-fci="(\w{6})-0" capture-bind:tap="__fcReplayTap">/)
+  assert.match(marked, /<scroll-view scroll-y class="fc-r" data-fci="(\w{6})-1" data-fcn="scroll-view" mark:fcsv="\1-1">/)
+  // Nested child must not get duplicate capture-bind:tap
+  assert.doesNotMatch(marked, /class="item fc-r"[^>]*capture-bind:tap/)
+
+  // Elements inside <template> do not get capture-bind:tap, and nested scroll-view gets data-fcp
+  const tmplMarked: string = markWxml(
+    '<template name="t"><scroll-view><scroll-view><view>Hi</view></scroll-view></scroll-view></template>',
+    'base.wxml',
+  )
+  assert.doesNotMatch(tmplMarked, /__fcReplayTap/)
+  assert.match(tmplMarked, /data-fci="(\w{6})-0" data-fcn="scroll-view" mark:fcsv="\1-0">.*data-fci="\1-1" data-fcn="scroll-view" mark:fcsv="\1-1" data-fcp="\1-0"/)
+
+  // Preserve existing capture-bind:tap on root
+  const existingCapture: string = markWxml('<view capture-bind:tap="myTap"><text>hi</text></view>', 'pages/tap.wxml')
+  assert.doesNotMatch(existingCapture, /__fcReplayTap/)
+
+  const screen = buildScreen([
+    node('sv-1', {
+      dataset: { fci: 'sv-1', fcn: 'scroll-view' },
+      mark: { fcsv: 'sv-1' },
+      left: 0,
+      top: 100,
+      width: 390,
+      height: 200,
+      'background-color': 'rgb(255, 255, 255)',
+    }),
+    // Partially scrolled above scroll-view top (top=80, height=50 → top 20px clipped)
+    node('row-partial', {
+      mark: { fcsv: 'sv-1' },
+      left: 0,
+      top: 80,
+      width: 390,
+      height: 50,
+      'background-color': 'rgb(10, 20, 30)',
+    }),
+    // Completely scrolled above scroll-view (top=20, height=50 → dropped even though inside viewport)
+    node('row-hidden', {
+      mark: { fcsv: 'sv-1' },
+      left: 0,
+      top: 20,
+      width: 390,
+      height: 50,
+      'background-color': 'rgb(40, 50, 60)',
+    }),
+  ], VIEWPORT, 'mask-all', new WireframeIds())
+
+  assert.equal(screen.wireframes.length, 2)
+  assert.deepEqual(screen.wireframes[1].clip, { top: 20, bottom: 0, left: 0, right: 0 })
+})
+
+test('Taro 4 and uni-app Vite plugins mark only matching WXML assets', () => {
+  // Taro 4 plugin: marks weapp WXML, skips non-weapp
+  let taroHook: ((args: { assets: Record<string, any> }) => void) | undefined
+  flashcatReplayTaroPlugin(
+    {
+      runOpts: { options: { platform: 'weapp' } },
+      modifyBuildAssets: (fn: any) => { taroHook = fn },
+    },
+    { exclude: ['components/skip/'] },
+  )
+  assert.ok(taroHook)
+  const taroAssets: Record<string, any> = {
+    'pages/index/index.wxml': { source: () => '<view><text>Hello</text></view>', size: () => 31 },
+    'components/skip/a.wxml': { source: () => '<view>Skip</view>', size: () => 17 },
+    'pages/index/index.js': { source: () => 'Page({})', size: () => 8 },
+  }
+  taroHook({ assets: taroAssets })
+  assert.match(taroAssets['pages/index/index.wxml'].source(), /data-fci=/)
+  assert.ok(Buffer.isBuffer(taroAssets['pages/index/index.wxml'].buffer()))
+  assert.doesNotMatch(taroAssets['components/skip/a.wxml'].source(), /data-fci=/)
+  assert.equal(taroAssets['pages/index/index.js'].source(), 'Page({})')
+
+  // Taro 4 plugin skips h5 builds
+  let h5Hook: ((args: { assets: Record<string, any> }) => void) | undefined
+  flashcatReplayTaroPlugin(
+    { runOpts: { options: { platform: 'h5' } }, modifyBuildAssets: (fn: any) => { h5Hook = fn } },
+  )
+  const h5Assets = { 'pages/index/index.wxml': { source: () => '<view>Hi</view>', size: () => 15 } }
+  h5Hook!({ assets: h5Assets })
+  assert.doesNotMatch(h5Assets['pages/index/index.wxml'].source(), /data-fci=/)
+
+  // uni-app Vite plugin: marks matching WXML assets (accepts optional .wxml suffix in pages)
+  const vitePlugin = flashcatReplayVitePlugin({ pages: ['pages/home/index.wxml'] })
+  const bundle: Record<string, any> = {
+    'pages/home/index.wxml': { type: 'asset', source: '<view><text>Home</text></view>' },
+    'pages/other/index.wxml': { type: 'asset', source: '<view><text>Other</text></view>' },
+    'pages/home/index.js': { type: 'chunk', code: 'Page({})' },
+  }
+  vitePlugin.generateBundle({}, bundle)
+  assert.match(bundle['pages/home/index.wxml'].source, /data-fci=/)
+  assert.doesNotMatch(bundle['pages/other/index.wxml'].source, /data-fci=/)
 })

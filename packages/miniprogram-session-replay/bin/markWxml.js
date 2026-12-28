@@ -7,7 +7,9 @@
  *   from one capture to the next;
  * - `data-fct`, a copy of its content, when that content is only text (a selector query
  *   cannot read text);
- * - `data-fcn`, its tag, for media and input elements the replay draws differently.
+ * - `data-fcn`, its tag, for media, input, and scroll-view elements the replay handles specially;
+ * - `mark:fcsv` on `scroll-view`, so descendants inherit its clip boundary without extra queries;
+ * - `capture-bind:tap="__fcReplayTap"` on top-level elements, so taps on unclickable areas are recorded.
  */
 
 const crypto = require('crypto')
@@ -15,7 +17,10 @@ const crypto = require('crypto')
 const MARK_CLASS = 'fc-r'
 // Not rendered as elements of their own.
 const SKIP = new Set(['block', 'template', 'import', 'include', 'wxs', 'slot'])
-const NAMED = new Set(['image', 'video', 'canvas', 'map', 'camera', 'live-player', 'live-pusher', 'web-view', 'input', 'textarea'])
+const NAMED = new Set([
+  'image', 'video', 'canvas', 'map', 'camera', 'live-player', 'live-pusher', 'web-view',
+  'input', 'textarea', 'scroll-view',
+])
 
 /** Index just past the `}}` that closes the mustache opened at `start`, skipping JS string literals. */
 function mustacheEnd(source, start) {
@@ -74,7 +79,7 @@ function valueEnd(source, start) {
 
 /** Appends the mark to the element's own `class` attribute, or adds one. */
 function addClass(attributes) {
-  const attribute = /\s([^\s=]+)\s*(=\s*)?/g
+  const attribute = /\s*([^\s=]+)\s*(=\s*)?/g
   let m
   while ((m = attribute.exec(attributes))) {
     if (!m[2]) continue
@@ -209,6 +214,8 @@ function markWxml(source, fileKey) {
   let out = ''
   let i = 0
   let counter = 0
+  let depth = 0
+  const scrollStack = []
   while (i < source.length) {
     const lt = source.indexOf('<', i)
     const mustache = source.indexOf('{{', i)
@@ -240,10 +247,23 @@ function markWxml(source, fileKey) {
       i = lt + 1
       continue
     }
+    const closeMatch = /^<\/([a-zA-Z][\w-]*)\s*>/.exec(source.slice(lt, lt + 64))
+    if (closeMatch) {
+      const closeTag = closeMatch[1]
+      if ((!SKIP.has(closeTag) || closeTag === 'template') && depth > 0) {
+        depth--
+      }
+      if (closeTag === 'scroll-view' && scrollStack.length > 0) {
+        scrollStack.pop()
+      }
+      out += closeMatch[0]
+      i = lt + closeMatch[0].length
+      continue
+    }
     const nameMatch = /^<([a-zA-Z][\w-]*)/.exec(source.slice(lt, lt + 64))
     const end = nameMatch ? tagEnd(source, lt + nameMatch[0].length) : -1
     if (!nameMatch || end === -1) {
-      // A closing tag, or something we do not understand: copy it untouched.
+      // Something we do not understand: copy it untouched.
       const gt = source.indexOf('>', lt)
       const stop = gt === -1 ? source.length : gt + 1
       out += source.slice(lt, stop)
@@ -253,15 +273,33 @@ function markWxml(source, fileKey) {
     const tag = nameMatch[1]
     const selfClosing = source[end - 2] === '/'
     let attributes = source.slice(lt + nameMatch[0].length, selfClosing ? end - 2 : end - 1)
-    if (!SKIP.has(tag)) {
+    if (tag === 'template' && !selfClosing) {
+      // Count <template> in depth so elements inside reusable templates (e.g. Taro base.wxml)
+      // do not each receive capture-bind:tap and flood logic-layer IPC on every tap.
+      depth++
+    } else if (!SKIP.has(tag)) {
+      const fci = `${prefix}-${counter++}`
       attributes = addClass(attributes)
-      attributes += ` data-fci="${prefix}-${counter++}"`
+      attributes += ` data-fci="${fci}"`
       if (NAMED.has(tag)) attributes += ` data-fcn="${tag}"`
+      if (tag === 'scroll-view') {
+        attributes += ` mark:fcsv="${fci}"`
+        if (scrollStack.length > 0) {
+          attributes += ` data-fcp="${scrollStack[scrollStack.length - 1]}"`
+        }
+        if (!selfClosing) {
+          scrollStack.push(fci)
+        }
+      }
+      if (depth === 0 && !/\bcapture-(?:bind|catch|mut-bind):?tap\b/.test(attributes)) {
+        attributes += ' capture-bind:tap="__fcReplayTap"'
+      }
       if (!selfClosing) {
         const text = extractTextOnly(source, end, tag)
         if (text !== null) {
           attributes += formatTextAttribute(text)
         }
+        depth++
       }
     }
     out += `<${tag}${attributes}${selfClosing ? '/>' : '>'}`

@@ -15,7 +15,7 @@ interface SelectorQuery {
   exec: (callback: (results: unknown[]) => void) => void
 }
 
-const FIELDS = { dataset: true, rect: true, size: true, computedStyle: QUERY_STYLES, properties: QUERY_PROPERTIES }
+const FIELDS = { dataset: true, mark: true, rect: true, size: true, computedStyle: QUERY_STYLES, properties: QUERY_PROPERTIES }
 
 export function viewportSize(): { width: number; height: number } {
   const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()
