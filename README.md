@@ -276,9 +276,13 @@ flashcatRum.stopSession() // 结束当前 Session，之后创建的新 Session �
 
 **1. 构建时标记 WXML。** 小程序的逻辑层读不到页面结构，只能按 class 查询节点，所以要先在本地构建产物中给每个标签加上标记（**不会上传任何源码**）。
 
-- **原生微信项目**：在**构建产物或 CI 里的副本**上运行（含 `miniprogram_npm`），不要在源码上运行：
+- **原生微信 / 老 uni-app / Webpack 项目**：在**构建产物或 CI 里的副本**上运行（含 `miniprogram_npm`），不要在源码上运行（可用 `@flashcatcloud/flashcat-cli` 统一 CLI，或直接用本包自带命令）：
 
 ```bash
+# 方式一：使用统一的 @flashcatcloud/flashcat-cli（推荐）
+flashcat-cli miniprogram mark ./dist
+
+# 方式二：使用本包内置命令
 npx flashcat-replay-mark ./dist
 ```
 
