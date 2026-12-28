@@ -290,14 +290,18 @@ const { flashcatSessionReplay } = require('@flashcatcloud/miniprogram-session-re
 
 flashcatRum.init({ /* ... */ })
 flashcatSessionReplay.init(flashcatRum, {
-  sessionReplaySampleRate: 20, // 在 RUM 采集的会话里再录 20%，默认 100
+  sessionReplaySampleRate: 20, // 在 RUM 采集的会话里再录 20%，默认 20
   textAndInputPrivacy: 'mask-all', // 'mask-all'（默认）| 'mask-all-inputs' | 'mask-sensitive-inputs'
+  // maskImages: false, // 是否强制将所有图片显示为占位块，默认跟随 mask-all
+  // captureIntervalMs: 400, // 采集轮询基础间隔（100~5000ms），默认 400
+  // maxWireframes: 250, // 单帧最多输出的线框数量（20~500），默认 250
 })
 ```
 
-- `mask-all`：所有文字替换成 `x`；`mask-all-inputs`：只遮输入框；`mask-sensitive-inputs`：只遮密码、身份证号等输入框。
-- 在 setData 渲染完成、页面滚动、点击之后采集，最多每 100 毫秒一次；每 5 秒上传一段。
-- 图片、视频、canvas、地图、web-view 显示为占位块；原生导航栏和 tabBar 不在页面里，录不到；`scroll-view` 内部滚出可视区的内容按屏幕边界裁剪，不按 `scroll-view` 边界。
+- `mask-all`：所有文字替换成 `x`，所有图片显示为占位块；`mask-all-inputs`：只遮输入框；`mask-sensitive-inputs`：只遮密码、身份证号等输入框。
+- 非 `mask-all` 模式下，公网 `https://` `<image>` 图片会直接按原图地址还原展示；小程序包内相对路径图片、视频、canvas、地图、web-view 显示为占位块。
+- 采用单飞行自适应轮询采集（默认 400ms，画面静止自动退避到 1500ms，慢设备查询耗时高时自动降频），不额外挂载 `onPageScroll` 或包装 `setData`；每 5 秒上传一段，切后台暂停并刷新。
+- 限制：仅复制纯文字节点的文本，文字与子标签混排时（如 `<view>总价 <text>{{p}}</text> 元</view>`）仅录子标签内的文字；原生导航栏和 tabBar 不在页面里，录不到；`scroll-view` 内部滚出可视区的内容按屏幕边界裁剪，不按 `scroll-view` 边界。
 
 ## 调试
 

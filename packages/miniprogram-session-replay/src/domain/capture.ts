@@ -36,8 +36,12 @@ export function queryMarkedNodes(page: unknown, callback: (nodes: QueriedNode[])
     .selectAll(`.${MARK_CLASS}`).fields(FIELDS)
     .selectAll(`.${MARK_CLASS} >>> .${MARK_CLASS}`).fields(FIELDS)
     .exec((results) => {
-      const own = (results[0] as QueriedNode[] | null) ?? []
-      const nested = (results[1] as QueriedNode[] | null) ?? []
+      const own = Array.isArray(results) && Array.isArray(results[0]) ? (results[0] as QueriedNode[]) : []
+      const nested = Array.isArray(results) && Array.isArray(results[1]) ? (results[1] as QueriedNode[]) : []
+      if (nested.length === 0) {
+        callback(own)
+        return
+      }
       const nestedKeys = new Set(nested.map(key))
       callback(own.filter((node) => !nestedKeys.has(key(node))).concat(nested))
     })

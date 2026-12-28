@@ -8,8 +8,15 @@ const MAX_QUEUED = 20
 const MAX_ATTEMPTS = 3
 const RETRY_DELAY_MS = 3000
 
-function utf8(text: string): Uint8Array {
-  const bytes: number[] = []
+const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : undefined
+
+/** Encodes UTF-8 without growing a temporary JS number[] array on the logic thread. */
+export function encodeUtf8(text: string): Uint8Array {
+  if (textEncoder) {
+    return textEncoder.encode(text)
+  }
+  const out = new Uint8Array(text.length * 3)
+  let offset = 0
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i)
     if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
@@ -20,24 +27,34 @@ function utf8(text: string): Uint8Array {
       }
     }
     if (code < 0x80) {
-      bytes.push(code)
+      out[offset++] = code
     } else if (code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+      out[offset++] = 0xc0 | (code >> 6)
+      out[offset++] = 0x80 | (code & 0x3f)
     } else if (code < 0x10000) {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+      out[offset++] = 0xe0 | (code >> 12)
+      out[offset++] = 0x80 | ((code >> 6) & 0x3f)
+      out[offset++] = 0x80 | (code & 0x3f)
     } else {
-      bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+      out[offset++] = 0xf0 | (code >> 18)
+      out[offset++] = 0x80 | ((code >> 12) & 0x3f)
+      out[offset++] = 0x80 | ((code >> 6) & 0x3f)
+      out[offset++] = 0x80 | (code & 0x3f)
     }
   }
-  return new Uint8Array(bytes)
+  return out.subarray(0, offset)
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let total = 0
+  for (const part of parts) {
+    total += part.length
+  }
+  const out = new Uint8Array(total)
   let offset = 0
-  for (const p of parts) {
-    out.set(p, offset)
-    offset += p.length
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.length
   }
   return out
 }
@@ -47,23 +64,23 @@ function concat(parts: Uint8Array[]): Uint8Array {
  * and its metadata as a JSON object in `event`.
  */
 export function buildReplayBody(segment: Segment, boundary: string): Uint8Array {
-  const raw = utf8(`${JSON.stringify(segment)}\n`)
+  const raw = encodeUtf8(`${JSON.stringify(segment)}\n`)
   const compressed = deflate(raw)
   const { records: _records, ...metadata } = segment
-  const event = utf8(JSON.stringify({
+  const event = encodeUtf8(JSON.stringify({
     ...metadata,
     creation_reason: segment.index_in_view === 0 ? 'init' : 'segment_duration_limit',
     raw_segment_size: raw.length,
     compressed_segment_size: compressed.length,
   }))
   return concat([
-    utf8(`--${boundary}\r\nContent-Disposition: form-data; name="segment"; filename="${segment.session.id}-${segment.start}"\r\n` +
+    encodeUtf8(`--${boundary}\r\nContent-Disposition: form-data; name="segment"; filename="${segment.session.id}-${segment.start}"\r\n` +
       'Content-Type: application/octet-stream\r\n\r\n'),
     compressed,
-    utf8(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="event"; filename="blob"\r\n` +
+    encodeUtf8(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="event"; filename="blob"\r\n` +
       'Content-Type: application/json\r\n\r\n'),
     event,
-    utf8(`\r\n--${boundary}--\r\n`),
+    encodeUtf8(`\r\n--${boundary}--\r\n`),
   ])
 }
 

@@ -17,19 +17,39 @@ const MARK_CLASS = 'fc-r'
 const SKIP = new Set(['block', 'template', 'import', 'include', 'wxs', 'slot'])
 const NAMED = new Set(['image', 'video', 'canvas', 'map', 'camera', 'live-player', 'live-pusher', 'web-view', 'input', 'textarea'])
 
+/** Index just past the `}}` that closes the mustache opened at `start`, skipping JS string literals. */
+function mustacheEnd(source, start) {
+  let quote = null
+  for (let i = start + 2; i < source.length; i++) {
+    const c = source[i]
+    if (quote) {
+      if (c === '\\') {
+        i++
+      } else if (c === quote) {
+        quote = null
+      }
+    } else if (c === '"' || c === "'") {
+      quote = c
+    } else if (c === '}' && source[i + 1] === '}') {
+      return i + 2
+    }
+  }
+  return -1
+}
+
 /** Index just past the `>` that closes the tag opened at `start`, skipping quotes and `{{ }}`. */
 function tagEnd(source, start) {
   let quote = null
   for (let i = start; i < source.length; i++) {
     const c = source[i]
-    if (quote) {
+    if (c === '{' && source[i + 1] === '{') {
+      const close = mustacheEnd(source, i)
+      if (close === -1) return -1
+      i = close - 1
+    } else if (quote) {
       if (c === quote) quote = null
     } else if (c === '"' || c === "'") {
       quote = c
-    } else if (c === '{' && source[i + 1] === '{') {
-      const close = source.indexOf('}}', i + 2)
-      if (close === -1) return -1
-      i = close + 1
     } else if (c === '>') {
       return i + 1
     }
@@ -42,9 +62,9 @@ function valueEnd(source, start) {
   const quote = source[start]
   for (let i = start + 1; i < source.length; i++) {
     if (source[i] === '{' && source[i + 1] === '{') {
-      const close = source.indexOf('}}', i + 2)
+      const close = mustacheEnd(source, i)
       if (close === -1) return -1
-      i = close + 1
+      i = close - 1
     } else if (source[i] === quote) {
       return i + 1
     }
@@ -62,12 +82,121 @@ function addClass(attributes) {
     const quoted = attributes[start] === '"' || attributes[start] === "'"
     const end = quoted ? valueEnd(attributes, start) : attributes.slice(start).search(/\s|$/) + start
     if (end === -1) break
-    if (m[1] === 'class' && quoted) {
-      return `${attributes.slice(0, end - 1)} ${MARK_CLASS}${attributes.slice(end - 1)}`
+    if (m[1] === 'class') {
+      if (quoted) {
+        return `${attributes.slice(0, end - 1)} ${MARK_CLASS}${attributes.slice(end - 1)}`
+      }
+      return `${attributes.slice(0, start)}"${attributes.slice(start, end)} ${MARK_CLASS}"${attributes.slice(end)}`
     }
     attribute.lastIndex = end
   }
   return `${attributes} class="${MARK_CLASS}"`
+}
+
+/**
+ * Extracts text if the element opened just before `start` contains only text (and optional
+ * comments) up to its own closing tag. Returns null when child elements are present so
+ * text is not duplicated over child boxes.
+ */
+function extractTextOnly(source, start, tag) {
+  let out = ''
+  let i = start
+  while (i < source.length) {
+    if (source[i] === '{' && source[i + 1] === '{') {
+      const close = mustacheEnd(source, i)
+      if (close === -1) return null
+      out += source.slice(i, close)
+      i = close
+      continue
+    }
+    if (source[i] === '<') {
+      if (source.startsWith('<!--', i)) {
+        const close = source.indexOf('-->', i + 4)
+        if (close === -1) return null
+        i = close + 3
+        continue
+      }
+      if (source.startsWith(`</${tag}`, i)) {
+        const after = source[i + 2 + tag.length]
+        if (after === '>' || /\s/.test(after || '')) {
+          return out
+        }
+      }
+      if (/[a-zA-Z/]/.test(source[i + 1] || '')) {
+        return null
+      }
+    }
+    out += source[i]
+    i++
+  }
+  return null
+}
+
+/** Rewrites double-quoted JS string literals inside a WXML expression to single quotes. */
+function doubleToSingleStrings(expr) {
+  let out = ''
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr[i]
+    if (c === "'") {
+      out += c
+      for (i++; i < expr.length; i++) {
+        out += expr[i]
+        if (expr[i] === '\\' && i + 1 < expr.length) {
+          out += expr[++i]
+        } else if (expr[i] === "'") {
+          break
+        }
+      }
+    } else if (c === '"') {
+      out += "'"
+      let closed = false
+      for (i++; i < expr.length; i++) {
+        const ch = expr[i]
+        if (ch === '\\' && i + 1 < expr.length) {
+          const next = expr[++i]
+          out += next === '"' ? '"' : `\\${next}`
+        } else if (ch === '"') {
+          out += "'"
+          closed = true
+          break
+        } else if (ch === "'") {
+          out += "\\'"
+        } else {
+          out += ch
+        }
+      }
+      if (!closed) return null
+    } else {
+      out += c
+    }
+  }
+  return out.includes('"') ? null : out
+}
+
+/** Formats `data-fct` safely regardless of quotes inside static text or `{{ }}` expressions. */
+function formatTextAttribute(rawText) {
+  const text = rawText.replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  if (!text.includes('"')) return ` data-fct="${text}"`
+  if (!text.includes("'")) return ` data-fct='${text}'`
+
+  let rewritten = ''
+  let i = 0
+  while (i < text.length) {
+    const open = text.indexOf('{{', i)
+    if (open === -1) {
+      rewritten += text.slice(i).replace(/"/g, '&quot;')
+      break
+    }
+    rewritten += text.slice(i, open).replace(/"/g, '&quot;')
+    const close = mustacheEnd(text, open)
+    if (close === -1) return ''
+    const expr = doubleToSingleStrings(text.slice(open + 2, close - 2))
+    if (expr === null) return ''
+    rewritten += `{{${expr}}}`
+    i = close
+  }
+  return ` data-fct="${rewritten}"`
 }
 
 /**
@@ -82,6 +211,17 @@ function markWxml(source, fileKey) {
   let counter = 0
   while (i < source.length) {
     const lt = source.indexOf('<', i)
+    const mustache = source.indexOf('{{', i)
+    if (mustache !== -1 && (lt === -1 || mustache < lt)) {
+      const close = mustacheEnd(source, mustache)
+      if (close === -1) {
+        out += source.slice(i)
+        break
+      }
+      out += source.slice(i, close)
+      i = close
+      continue
+    }
     if (lt === -1) {
       out += source.slice(i)
       break
@@ -118,11 +258,9 @@ function markWxml(source, fileKey) {
       attributes += ` data-fci="${prefix}-${counter++}"`
       if (NAMED.has(tag)) attributes += ` data-fcn="${tag}"`
       if (!selfClosing) {
-        // Content that is only text up to this element's own closing tag.
-        const next = source.indexOf('<', end)
-        const text = source.slice(end, next === -1 ? source.length : next).trim()
-        if (text && source.startsWith(`</${tag}`, next) && !text.includes('"')) {
-          attributes += ` data-fct="${text.replace(/\s+/g, ' ')}"`
+        const text = extractTextOnly(source, end, tag)
+        if (text !== null) {
+          attributes += formatTextAttribute(text)
         }
       }
     }

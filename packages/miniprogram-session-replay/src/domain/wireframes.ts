@@ -9,14 +9,21 @@
 
 export type TextAndInputPrivacy = 'mask-all' | 'mask-all-inputs' | 'mask-sensitive-inputs'
 
+export interface WireframeClip {
+  top: number
+  bottom: number
+  left: number
+  right: number
+}
+
 export interface Wireframe {
   id: number
-  type: 'shape' | 'text' | 'placeholder'
+  type: 'shape' | 'text' | 'image' | 'placeholder'
   x: number
   y: number
   width: number
   height: number
-  clip?: { top: number; bottom: number; left: number; right: number }
+  clip?: WireframeClip
   shapeStyle?: { backgroundColor?: string; cornerRadius?: number; opacity?: number }
   border?: { color: string; width: number }
   text?: string
@@ -25,6 +32,8 @@ export interface Wireframe {
     padding?: { top: number; bottom: number; left: number; right: number }
     alignment: { horizontal: 'left' | 'center' | 'right'; vertical: 'top' | 'center' | 'bottom' }
   }
+  url?: string
+  imageMode?: string
   label?: string
 }
 
@@ -45,10 +54,21 @@ export interface QueriedNode {
   placeholder?: unknown
   password?: unknown
   type?: unknown
+  src?: unknown
+  mode?: unknown
   [style: string]: unknown
 }
 
+export interface BuildScreenOptions {
+  /** Replace all images with placeholders even when text is unmasked. Defaults to `privacy === 'mask-all'`. */
+  maskImages?: boolean
+  /** Maximum number of wireframes emitted per screen. Defaults to 250. */
+  maxWireframes?: number
+}
+
 export const MARK_CLASS = 'fc-r'
+export const DEFAULT_MAX_WIREFRAMES = 250
+const MAX_IMAGE_URL_LENGTH = 2048
 
 export const QUERY_STYLES = [
   'background-color', 'color', 'font-size', 'font-family', 'border-radius', 'border-top-width',
@@ -56,7 +76,7 @@ export const QUERY_STYLES = [
   'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
 ]
 
-export const QUERY_PROPERTIES = ['value', 'placeholder', 'password', 'type']
+export const QUERY_PROPERTIES = ['value', 'placeholder', 'password', 'type', 'src', 'mode']
 
 const PLACEHOLDER_LABELS: Record<string, string> = {
   image: 'Image', video: 'Video', canvas: 'Canvas', map: 'Map', camera: 'Camera',
@@ -64,6 +84,15 @@ const PLACEHOLDER_LABELS: Record<string, string> = {
 }
 
 const INPUT_TAGS = new Set(['input', 'textarea'])
+
+// Omit stretch modes (`scaleToFill`, `widthFix`, `heightFix`) since the player defaults
+// to 100% 100% fill; omitting them avoids redundant payload fields and lets fieldMask
+// cleanly reset sizing when an image switches back to stretch mode.
+const NON_DEFAULT_IMAGE_MODES = new Set([
+  'aspectFit', 'aspectFill',
+  'top', 'bottom', 'center', 'left', 'right',
+  'top left', 'top right', 'bottom left', 'bottom right',
+])
 
 /** Gives each node a stable number: the same template node, at the same position among its copies, keeps its id. */
 export class WireframeIds {
@@ -93,6 +122,22 @@ export function toHexColor(css: unknown): string | undefined {
   }
   const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
   return `#${hex(Number(m[1]))}${hex(Number(m[2]))}${hex(Number(m[3]))}${hex(alpha * 255)}`
+}
+
+/** Accepts only safe public HTTPS URLs so local package paths and unsafe schemes never reach the player. */
+export function toSafeImageUrl(src: unknown): string | undefined {
+  if (typeof src !== 'string') {
+    return undefined
+  }
+  const url = src.trim()
+  if (url.length === 0 || url.length > MAX_IMAGE_URL_LENGTH || !url.startsWith('https://')) {
+    return undefined
+  }
+  // Reject quotes, parentheses, backslashes, whitespace and control chars that could break CSS url().
+  if (/[\s"'()\\\u0000-\u001f\u007f]/.test(url)) {
+    return undefined
+  }
+  return url
 }
 
 function px(value: unknown): number {
@@ -126,6 +171,13 @@ function horizontal(align: unknown): 'left' | 'center' | 'right' {
   return a === 'center' ? 'center' : a === 'right' || a === 'end' ? 'right' : 'left'
 }
 
+function imageModeOf(mode: unknown): string | undefined {
+  if (typeof mode !== 'string') {
+    return undefined
+  }
+  return NON_DEFAULT_IMAGE_MODES.has(mode) ? mode : undefined
+}
+
 /**
  * Builds the wireframes of one capture. `nodes` come in document order; nodes outside
  * the viewport are dropped and nodes cut by its edge carry a clip.
@@ -135,18 +187,25 @@ export function buildScreen(
   viewport: { width: number; height: number },
   privacy: TextAndInputPrivacy,
   ids: WireframeIds,
+  options: BuildScreenOptions = {},
 ): Screen {
+  const maskImages = options.maskImages ?? privacy === 'mask-all'
+  const maxWireframes = options.maxWireframes ?? DEFAULT_MAX_WIREFRAMES
   const wireframes: Wireframe[] = []
   const occurrences = new Map<string, number>()
+
   for (const node of nodes) {
+    if (wireframes.length >= maxWireframes) {
+      break
+    }
     const templateId = node.dataset?.fci === undefined ? undefined : String(node.dataset.fci)
     if (templateId === undefined) {
       continue
     }
     const occurrence = occurrences.get(templateId) ?? 0
     occurrences.set(templateId, occurrence + 1)
-    if (node.visibility === 'hidden' || px(node.opacity === undefined ? 1 : node.opacity) === 0 ||
-      node.width <= 0 || node.height <= 0) {
+    const opacity = px(node.opacity === undefined ? 1 : node.opacity)
+    if (node.visibility === 'hidden' || opacity <= 0 || node.width <= 0 || node.height <= 0) {
       continue
     }
     const x = node.left
@@ -165,6 +224,31 @@ export function buildScreen(
     const frame = { x, y, width: node.width, height: node.height, ...(clipped ? { clip: clipped } : {}) }
     const tag = node.dataset?.fcn === undefined ? undefined : String(node.dataset.fcn)
 
+    if (tag === 'image') {
+      const imageUrl = maskImages ? undefined : toSafeImageUrl(node.src)
+      if (imageUrl !== undefined) {
+        const radius = px(node['border-radius'])
+        const borderWidth = node['border-top-style'] === 'none' ? 0 : px(node['border-top-width'])
+        const borderColor = borderWidth > 0 ? toHexColor(node['border-top-color']) : undefined
+        const mode = imageModeOf(node.mode)
+        const shapeStyle = radius > 0 || opacity < 1
+          ? { ...(radius > 0 ? { cornerRadius: radius } : {}), ...(opacity < 1 ? { opacity } : {}) }
+          : undefined
+        wireframes.push({
+          id: base,
+          type: 'image',
+          ...frame,
+          url: imageUrl,
+          ...(mode ? { imageMode: mode } : {}),
+          ...(shapeStyle ? { shapeStyle } : {}),
+          ...(borderColor ? { border: { color: borderColor, width: borderWidth } } : {}),
+        })
+      } else {
+        wireframes.push({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS.image })
+      }
+      continue
+    }
+
     if (tag !== undefined && PLACEHOLDER_LABELS[tag] !== undefined) {
       wireframes.push({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS[tag] })
       continue
@@ -182,9 +266,13 @@ export function buildScreen(
         shapeStyle: {
           ...(background ? { backgroundColor: background } : {}),
           ...(radius > 0 ? { cornerRadius: radius } : {}),
+          ...(opacity < 1 ? { opacity } : {}),
         },
         ...(borderColor ? { border: { color: borderColor, width: borderWidth } } : {}),
       })
+      if (wireframes.length >= maxWireframes) {
+        break
+      }
     }
 
     const text = textOf(node, tag, privacy)
@@ -218,28 +306,106 @@ export interface WireframeMutations {
   updates: Wireframe[]
 }
 
-/** The fields a wireframe sets, nested ones included. */
-function fieldsOf(w: Wireframe): string {
-  return Object.keys(w).sort().map((k) => {
-    const v = (w as unknown as Record<string, unknown>)[k]
-    return v !== null && typeof v === 'object' ? `${k}(${Object.keys(v).sort().join(',')})` : k
-  }).join(',')
+/** Bitmask of optional fields set on a wireframe, avoiding per-frame key sorting and string allocation. */
+function fieldMask(w: Wireframe): number {
+  let maskBits = 0
+  if (w.clip !== undefined) maskBits |= 1 << 0
+  if (w.shapeStyle !== undefined) {
+    maskBits |= 1 << 1
+    if (w.shapeStyle.backgroundColor !== undefined) maskBits |= 1 << 2
+    if (w.shapeStyle.cornerRadius !== undefined) maskBits |= 1 << 3
+    if (w.shapeStyle.opacity !== undefined) maskBits |= 1 << 4
+  }
+  if (w.border !== undefined) maskBits |= 1 << 5
+  if (w.text !== undefined) maskBits |= 1 << 6
+  if (w.textStyle !== undefined) maskBits |= 1 << 7
+  if (w.textPosition !== undefined) {
+    maskBits |= 1 << 8
+    if (w.textPosition.padding !== undefined) maskBits |= 1 << 9
+  }
+  if (w.label !== undefined) maskBits |= 1 << 10
+  if (w.url !== undefined) maskBits |= 1 << 11
+  if (w.imageMode !== undefined) maskBits |= 1 << 12
+  return maskBits
+}
+
+/** Direct field-by-field comparison so diffing allocates no temporary JSON strings. */
+function wireframesEqual(a: Wireframe, b: Wireframe): boolean {
+  if (
+    a.id !== b.id ||
+    a.type !== b.type ||
+    a.x !== b.x ||
+    a.y !== b.y ||
+    a.width !== b.width ||
+    a.height !== b.height ||
+    a.text !== b.text ||
+    a.label !== b.label ||
+    a.url !== b.url ||
+    a.imageMode !== b.imageMode
+  ) {
+    return false
+  }
+  if (a.clip !== b.clip) {
+    if (!a.clip || !b.clip ||
+      a.clip.top !== b.clip.top || a.clip.bottom !== b.clip.bottom ||
+      a.clip.left !== b.clip.left || a.clip.right !== b.clip.right) {
+      return false
+    }
+  }
+  if (a.shapeStyle !== b.shapeStyle) {
+    if (!a.shapeStyle || !b.shapeStyle ||
+      a.shapeStyle.backgroundColor !== b.shapeStyle.backgroundColor ||
+      a.shapeStyle.cornerRadius !== b.shapeStyle.cornerRadius ||
+      a.shapeStyle.opacity !== b.shapeStyle.opacity) {
+      return false
+    }
+  }
+  if (a.border !== b.border) {
+    if (!a.border || !b.border || a.border.color !== b.border.color || a.border.width !== b.border.width) {
+      return false
+    }
+  }
+  if (a.textStyle !== b.textStyle) {
+    if (!a.textStyle || !b.textStyle ||
+      a.textStyle.family !== b.textStyle.family ||
+      a.textStyle.size !== b.textStyle.size ||
+      a.textStyle.color !== b.textStyle.color) {
+      return false
+    }
+  }
+  if (a.textPosition !== b.textPosition) {
+    if (!a.textPosition || !b.textPosition ||
+      a.textPosition.alignment.horizontal !== b.textPosition.alignment.horizontal ||
+      a.textPosition.alignment.vertical !== b.textPosition.alignment.vertical) {
+      return false
+    }
+    const ap = a.textPosition.padding
+    const bp = b.textPosition.padding
+    if (ap !== bp) {
+      if (!ap || !bp ||
+        ap.top !== bp.top || ap.bottom !== bp.bottom ||
+        ap.left !== bp.left || ap.right !== bp.right) {
+        return false
+      }
+    }
+  }
+  return true
 }
 
 /**
  * What changed from `before` to `after`. An update only carries the fields it sets, so a
- * wireframe that lost a field (a border, a clip, a background) is removed and added again,
- * as is one that moved in the stacking order; one that only changed values is sent whole.
+ * wireframe that lost a field (a border, a clip, a background) or changed type is removed
+ * and added again, as is one that moved in the stacking order; one that only changed values
+ * is sent whole.
  */
 export function diffWireframes(before: Wireframe[], after: Wireframe[]): WireframeMutations | undefined {
   const previous = new Map(before.map((w) => [w.id, w]))
   const kept = new Set(after.map((w) => w.id))
-  // The order of the wireframes both screens share, as it was before.
   const sharedBefore = before.filter((w) => kept.has(w.id)).map((w) => w.id)
   const sharedAfter = after.filter((w) => previous.has(w.id)).map((w) => w.id)
   const moved = new Set<number>(after.filter((w) => {
     const old = previous.get(w.id)
-    return old !== undefined && fieldsOf(old) !== fieldsOf(w)
+    return old !== undefined && (old.type !== w.type || fieldMask(old) !== fieldMask(w))
   }).map((w) => w.id))
   // Longest stretch kept in place is approximated by walking both orders together.
   let i = 0
@@ -262,7 +428,7 @@ export function diffWireframes(before: Wireframe[], after: Wireframe[]): Wirefra
     const old = previous.get(w.id)
     if (old === undefined || moved.has(w.id)) {
       adds.push(previousId === undefined ? { wireframe: w } : { previousId, wireframe: w })
-    } else if (JSON.stringify(old) !== JSON.stringify(w)) {
+    } else if (!wireframesEqual(old, w)) {
       updates.push(w)
     }
     previousId = w.id

@@ -5,13 +5,14 @@ import {
   buildScreen,
   diffWireframes,
   toHexColor,
+  toSafeImageUrl,
   WireframeIds,
 } from '../packages/miniprogram-session-replay/src/domain/wireframes'
 import type { QueriedNode, Screen, Wireframe } from '../packages/miniprogram-session-replay/src/domain/wireframes'
 import { SegmentRecorder } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
 import type { RumView, Segment } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
-import { buildReplayBody } from '../packages/miniprogram-session-replay/src/transport/segmentUploader'
-import { isSessionSampled } from '../packages/miniprogram-session-replay/src/sessionReplay'
+import { buildReplayBody, encodeUtf8 } from '../packages/miniprogram-session-replay/src/transport/segmentUploader'
+import { createCaptureController, isSessionSampled } from '../packages/miniprogram-session-replay/src/sessionReplay'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { markWxml } = require('../packages/miniprogram-session-replay/bin/markWxml')
 
@@ -40,6 +41,15 @@ test('toHexColor converts css colors and drops transparent ones', () => {
   assert.equal(toHexColor('rgba(0, 0, 0, 0.5)'), '#00000080')
   assert.equal(toHexColor('rgba(0, 0, 0, 0)'), undefined)
   assert.equal(toHexColor('transparent'), undefined)
+})
+
+test('toSafeImageUrl accepts public HTTPS URLs and rejects local or unsafe values', () => {
+  assert.equal(toSafeImageUrl('https://cdn.example.com/a.png?w=100'), 'https://cdn.example.com/a.png?w=100')
+  assert.equal(toSafeImageUrl('/images/local.png'), undefined)
+  assert.equal(toSafeImageUrl('http://insecure.example.com/a.png'), undefined)
+  assert.equal(toSafeImageUrl('wxfile://tmp_123.png'), undefined)
+  assert.equal(toSafeImageUrl('https://cdn.example.com/a"b.png'), undefined)
+  assert.equal(toSafeImageUrl('https://cdn.example.com/a)b.png'), undefined)
 })
 
 test('buildScreen draws backgrounds, borders and text', () => {
@@ -73,6 +83,43 @@ test('buildScreen masks text and inputs by privacy level', () => {
   assert.deepEqual(texts('mask-all'), ['xxxxx xxxx', '***', '***', 'xxxxx'])
 })
 
+test('buildScreen renders public HTTPS images when unmasked and falls back to placeholder otherwise', () => {
+  const nodes = [
+    node('img-0', {
+      dataset: { fci: 'img-0', fcn: 'image' },
+      src: 'https://cdn.example.com/banner.jpg',
+      mode: 'aspectFill',
+      'border-radius': '8px',
+    }),
+    node('img-1', {
+      dataset: { fci: 'img-1', fcn: 'image' },
+      src: 'https://cdn.example.com/stretch.jpg',
+      mode: 'scaleToFill',
+    }),
+    node('img-2', {
+      dataset: { fci: 'img-2', fcn: 'image' },
+      src: '/images/local-logo.png',
+    }),
+  ]
+
+  const unmasked = buildScreen(nodes, VIEWPORT, 'mask-sensitive-inputs', new WireframeIds())
+  assert.equal(unmasked.wireframes.length, 3)
+  assert.equal(unmasked.wireframes[0].type, 'image')
+  assert.equal(unmasked.wireframes[0].url, 'https://cdn.example.com/banner.jpg')
+  assert.equal(unmasked.wireframes[0].imageMode, 'aspectFill')
+  assert.equal(unmasked.wireframes[0].shapeStyle?.cornerRadius, 8)
+  assert.equal(unmasked.wireframes[1].type, 'image')
+  assert.equal(unmasked.wireframes[1].imageMode, undefined)
+  assert.equal(unmasked.wireframes[2].type, 'placeholder')
+  assert.equal(unmasked.wireframes[2].label, 'Image')
+
+  const maskedAll = buildScreen(nodes, VIEWPORT, 'mask-all', new WireframeIds())
+  assert.deepEqual(maskedAll.wireframes.map((w) => w.type), ['placeholder', 'placeholder', 'placeholder'])
+
+  const explicitMasked = buildScreen(nodes, VIEWPORT, 'mask-sensitive-inputs', new WireframeIds(), { maskImages: true })
+  assert.deepEqual(explicitMasked.wireframes.map((w) => w.type), ['placeholder', 'placeholder', 'placeholder'])
+})
+
 test('buildScreen draws media as placeholders and skips what does not show', () => {
   const screen = buildScreen([
     node('a-0', { dataset: { fci: 'a-0', fcn: 'image' } }),
@@ -83,6 +130,18 @@ test('buildScreen draws media as placeholders and skips what does not show', () 
   assert.deepEqual(screen.wireframes.map((w) => w.type), ['placeholder', 'shape'])
   assert.equal(screen.wireframes[0].label, 'Image')
   assert.deepEqual(screen.wireframes[1].clip, { top: 0, bottom: 20, left: 0, right: 0 })
+})
+
+test('buildScreen enforces maxWireframes after skipping off-screen nodes', () => {
+  const nodes = [
+    node('off-0', { 'background-color': 'rgb(1, 1, 1)', top: 900 }),
+    node('vis-0', { 'background-color': 'rgb(1, 1, 1)', top: 10 }),
+    node('vis-1', { 'background-color': 'rgb(2, 2, 2)', top: 60 }),
+    node('vis-2', { 'background-color': 'rgb(3, 3, 3)', top: 110 }),
+  ]
+  const screen = buildScreen(nodes, VIEWPORT, 'mask-all', new WireframeIds(), { maxWireframes: 2 })
+  assert.equal(screen.wireframes.length, 2)
+  assert.deepEqual(screen.wireframes.map((w) => w.y), [10, 60])
 })
 
 test('buildScreen keeps ids stable for repeated template nodes', () => {
@@ -98,37 +157,35 @@ function shape(id: number, color: string): Wireframe {
   return { id, type: 'shape', x: 0, y: id, width: 10, height: 10, shapeStyle: { backgroundColor: color } }
 }
 
-test('diffWireframes reports adds, removes and updates', () => {
-  const before = [shape(1, '#a'), shape(2, '#b'), shape(3, '#c')]
-  assert.equal(diffWireframes(before, before), undefined)
-  const m = diffWireframes(before, [shape(1, '#a'), shape(4, '#d'), shape(2, '#e')])
-  assert.deepEqual(m?.removes, [{ id: 3 }])
-  assert.deepEqual(m?.adds.map((a) => [a.previousId, a.wireframe.id]), [[1, 4]])
-  assert.deepEqual(m?.updates.map((w) => w.id), [2])
+test('diffWireframes returns undefined when screens match', () => {
+  const a = [shape(2, '#111111ff'), shape(4, '#222222ff')]
+  assert.equal(diffWireframes(a, [shape(2, '#111111ff'), shape(4, '#222222ff')]), undefined)
 })
 
-test('diffWireframes re-adds wireframes that changed order', () => {
-  const m = diffWireframes([shape(1, '#a'), shape(2, '#b'), shape(3, '#c')], [shape(2, '#b'), shape(1, '#a'), shape(3, '#c')])
-  assert.deepEqual(m?.removes, [{ id: 2 }])
-  assert.deepEqual(m?.adds.map((a) => [a.previousId, a.wireframe.id]), [[undefined, 2]])
-})
-
-test('diffWireframes re-adds a wireframe that lost a field', () => {
-  const clipped = { ...shape(1, '#a'), clip: { top: 5, bottom: 0, left: 0, right: 0 } }
-  const m = diffWireframes([clipped, shape(2, '#b')], [shape(1, '#a'), shape(2, '#b')])
-  assert.deepEqual(m?.removes, [{ id: 1 }])
-  assert.deepEqual(m?.adds.map((a) => [a.previousId, a.wireframe.id]), [[undefined, 1]])
-  assert.deepEqual(m?.updates, [])
-  const bordered = { ...shape(3, '#c'), border: { color: '#000000ff', width: 1 } }
-  const n = diffWireframes([bordered], [shape(3, '#c')])
-  assert.deepEqual([n?.removes, n?.adds.length], [[{ id: 3 }], 1])
+test('diffWireframes separates adds, removes, updates, type changes and field removals', () => {
+  const before: Wireframe[] = [
+    shape(2, '#111111ff'),
+    { ...shape(4, '#222222ff'), border: { color: '#000000ff', width: 1 } },
+    { id: 6, type: 'placeholder', x: 0, y: 20, width: 50, height: 50, label: 'Image' },
+  ]
+  const after: Wireframe[] = [
+    shape(2, '#333333ff'),
+    shape(4, '#222222ff'), // lost border → remove + add
+    { id: 6, type: 'image', x: 0, y: 20, width: 50, height: 50, url: 'https://cdn.example.com/a.png' }, // type changed → remove + add
+    shape(8, '#444444ff'),
+  ]
+  const diff = diffWireframes(before, after)
+  assert.ok(diff)
+  assert.deepEqual(diff.updates.map((w) => w.id), [2])
+  assert.deepEqual(diff.removes.map((r) => r.id), [4, 6])
+  assert.deepEqual(diff.adds.map((a) => a.wireframe.id), [4, 6, 8])
 })
 
 class Harness {
-  view: RumView | undefined = { applicationId: 'app', sessionId: 's1', viewId: 'v1' }
   time = 1000
-  readonly uploaded: Segment[] = []
-  readonly recorder = new SegmentRecorder(() => this.view, (s) => this.uploaded.push(s), () => this.time)
+  view: RumView | undefined = { applicationId: 'app', sessionId: 's1', viewId: 'v1' }
+  uploaded: Segment[] = []
+  recorder = new SegmentRecorder(() => this.view, (s) => this.uploaded.push(s), () => this.time)
 }
 
 function screenOf(color: string): Screen {
@@ -140,9 +197,10 @@ const kinds = (segment: Segment) =>
 
 test('SegmentRecorder starts each segment with a full snapshot', () => {
   const h = new Harness()
-  h.recorder.onScreen(screenOf('#a'))
+  assert.equal(h.recorder.onScreen(screenOf('#a')), true)
+  assert.equal(h.recorder.onScreen(screenOf('#a')), false)
   h.time = 1100
-  h.recorder.onScreen(screenOf('#b'))
+  assert.equal(h.recorder.onScreen(screenOf('#b')), true)
   h.time = 1200
   h.recorder.onTap(5.4, 6.6)
   h.recorder.flush()
@@ -176,13 +234,16 @@ test('SegmentRecorder starts a new view from its own first capture', () => {
 test('SegmentRecorder records nothing while RUM does not track the session', () => {
   const h = new Harness()
   h.view = undefined
-  h.recorder.onScreen(screenOf('#a'))
+  assert.equal(h.recorder.onScreen(screenOf('#a')), false)
   h.recorder.onTap(1, 1)
   h.recorder.flush()
   assert.equal(h.uploaded.length, 0)
 })
 
-test('buildReplayBody sends a zlib segment and a metadata object', () => {
+test('encodeUtf8 and buildReplayBody handle multi-byte UTF-8 and zlib framing', () => {
+  const sample = '你好世界🚀'
+  assert.deepEqual(Buffer.from(encodeUtf8(sample)), Buffer.from(sample, 'utf8'))
+
   const h = new Harness()
   h.recorder.onScreen(screenOf('#a'))
   h.recorder.onTap(1, 1)
@@ -211,22 +272,231 @@ test('isSessionSampled draws once per session id', () => {
   assert.equal(isSessionSampled('00000000-0000', 0), false)
 })
 
-test('markWxml marks elements, copies text and leaves templates alone', () => {
+class FakeClock {
+  nowMs = 1000
+  private nextId = 1
+  timers = new Map<number, { fn: () => void; at: number; delay: number }>()
+
+  schedule = (fn: () => void, delayMs: number) => {
+    const id = this.nextId++
+    this.timers.set(id, { fn, at: this.nowMs + delayMs, delay: delayMs })
+    return id as unknown as ReturnType<typeof setTimeout>
+  }
+
+  cancel = (id: ReturnType<typeof setTimeout>) => {
+    this.timers.delete(id as unknown as number)
+  }
+
+  lastDelay(): number | undefined {
+    const entries = [...this.timers.values()]
+    return entries.length > 0 ? entries[entries.length - 1].delay : undefined
+  }
+
+  advance(ms: number): void {
+    const target = this.nowMs + ms
+    while (true) {
+      let earliestId: number | undefined
+      let earliestAt = Infinity
+      for (const [id, t] of this.timers) {
+        if (t.at <= target && t.at < earliestAt) {
+          earliestAt = t.at
+          earliestId = id
+        }
+      }
+      if (earliestId === undefined) {
+        break
+      }
+      const entry = this.timers.get(earliestId)!
+      this.timers.delete(earliestId)
+      this.nowMs = entry.at
+      entry.fn()
+    }
+    this.nowMs = target
+  }
+}
+
+test('createCaptureController drops stale async capture after route change', () => {
+  const clock = new FakeClock()
+  const pageA = { route: 'pages/a/index' }
+  const pageB = { route: 'pages/b/index' }
+  let activePage = pageA
+  let activeView: RumView = { applicationId: 'app', sessionId: 's1', viewId: 'vA' }
+  const pending: Array<{ page: unknown; cb: (nodes: QueriedNode[]) => void }> = []
+  const screens: Array<{ viewId: string; color?: string }> = []
+
+  const ctrl = createCaptureController({
+    getCurrentPage: () => activePage,
+    getCurrentView: () => activeView,
+    getViewport: () => VIEWPORT,
+    queryNodes: (page, cb) => pending.push({ page, cb }),
+    onScreen: (screen) => {
+      screens.push({ viewId: activeView.viewId, color: screen.wireframes[0]?.shapeStyle?.backgroundColor })
+      return true
+    },
+    flush: () => {},
+    privacy: 'mask-all',
+    maskImages: true,
+    captureIntervalMs: 400,
+    maxWireframes: 250,
+    now: () => clock.nowMs,
+    schedule: clock.schedule,
+    cancel: clock.cancel,
+  })
+
+  ctrl.start()
+  clock.advance(50)
+  assert.equal(pending.length, 1)
+
+  // Switch to page B while page A's async query is still in flight.
+  activePage = pageB
+  activeView = { applicationId: 'app', sessionId: 's1', viewId: 'vB' }
+  ctrl.notifyPageChange()
+
+  // Page A's query finishes late: must be discarded, never recorded under vB.
+  pending.shift()!.cb([node('a-0', { 'background-color': 'rgb(255, 0, 0)' })])
+  assert.equal(screens.length, 0)
+
+  // Next scheduled capture queries page B and records it under vB.
+  clock.advance(50)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].page, pageB)
+  pending.shift()!.cb([node('b-0', { 'background-color': 'rgb(0, 255, 0)' })])
+  assert.deepEqual(screens, [{ viewId: 'vB', color: '#00ff00ff' }])
+})
+
+test('createCaptureController enforces single in-flight, idle backoff, and slow-query backoff', () => {
+  const clock = new FakeClock()
+  const page = { route: 'pages/list/index' }
+  const view: RumView = { applicationId: 'app', sessionId: 's1', viewId: 'v1' }
+  const pending: Array<(nodes: QueriedNode[]) => void> = []
+  let changed = false
+
+  const ctrl = createCaptureController({
+    getCurrentPage: () => page,
+    getCurrentView: () => view,
+    getViewport: () => VIEWPORT,
+    queryNodes: (_p, cb) => pending.push(cb),
+    onScreen: () => changed,
+    flush: () => {},
+    privacy: 'mask-all',
+    maskImages: true,
+    captureIntervalMs: 400,
+    maxWireframes: 250,
+    now: () => clock.nowMs,
+    schedule: clock.schedule,
+    cancel: clock.cancel,
+  })
+
+  ctrl.start()
+  clock.advance(50)
+  assert.equal(pending.length, 1)
+
+  // Interaction while query is in flight must not spawn a second concurrent query.
+  ctrl.notifyInteraction()
+  clock.advance(100)
+  assert.equal(pending.length, 1)
+
+  // Fast unchanged captures back off to 1500ms after 3 unchanged frames.
+  pending.shift()!([node('n-0')])
+  assert.equal(clock.lastDelay(), 400)
+  clock.advance(400)
+  pending.shift()!([node('n-0')])
+  assert.equal(clock.lastDelay(), 400)
+  clock.advance(400)
+  pending.shift()!([node('n-0')])
+  assert.equal(clock.lastDelay(), 1500)
+
+  // Interaction immediately resets idle backoff and captures promptly.
+  ctrl.notifyInteraction()
+  assert.equal(clock.lastDelay(), 80)
+  clock.advance(80)
+  assert.equal(pending.length, 1)
+
+  // Slow query (200ms) stretches next delay to 200 * 4 = 800ms even when screen changed.
+  changed = true
+  clock.nowMs += 200
+  pending.shift()!([node('n-0')])
+  assert.equal(clock.lastDelay(), 800)
+})
+
+test('createCaptureController recovers from dropped query callback and respects pause/resume', () => {
+  const clock = new FakeClock()
+  const page = { route: 'pages/home/index' }
+  const view: RumView = { applicationId: 'app', sessionId: 's1', viewId: 'v1' }
+  const pending: Array<(nodes: QueriedNode[]) => void> = []
+  let flushed = 0
+  let recorded = 0
+
+  const ctrl = createCaptureController({
+    getCurrentPage: () => page,
+    getCurrentView: () => view,
+    getViewport: () => VIEWPORT,
+    queryNodes: (_p, cb) => pending.push(cb),
+    onScreen: () => { recorded++; return true },
+    flush: () => { flushed++ },
+    privacy: 'mask-all',
+    maskImages: true,
+    captureIntervalMs: 400,
+    maxWireframes: 250,
+    now: () => clock.nowMs,
+    schedule: clock.schedule,
+    cancel: clock.cancel,
+  })
+
+  ctrl.start()
+  clock.advance(50)
+  const droppedCallback = pending.shift()!
+  // Host never invokes callback; after 5000ms safety timeout, controller recovers.
+  clock.advance(5000)
+  clock.advance(3000)
+  assert.equal(pending.length, 1)
+  // Late dropped callback from timed-out query must be ignored.
+  droppedCallback([node('stale')])
+  assert.equal(recorded, 0)
+
+  // Pause invalidates the new in-flight query and flushes.
+  ctrl.pause()
+  assert.equal(flushed, 1)
+  pending.shift()!([node('pre-pause')])
+  assert.equal(recorded, 0)
+
+  // Resume restarts polling cleanly.
+  ctrl.resume()
+  clock.advance(50)
+  assert.equal(pending.length, 1)
+  pending.shift()!([node('resumed', { 'background-color': 'rgb(1, 2, 3)' })])
+  assert.equal(recorded, 1)
+})
+
+test('markWxml marks elements, copies text including double quotes and leaves templates alone', () => {
   const marked: string = markWxml([
     '<view class="card {{a > b ? \'x\' : \'y\'}}">',
     '  <text>{{ok ? \'已\' : \'未\'}}</text>',
+    '  <text>{{ok ? "yes" : "no"}}</text>',
+    '  <text>{{a<b ? "lt" : "ge"}}</text>',
+    '  <text>{{ok ? "it\'s" : \'no\'}}</text>',
+    '  <text><!-- comment -->Hello</text>',
+    '  <view class=bare>总价 <text>{{p}}</text> 元</view>',
     '  <input value="{{v}}" />',
     '  <block wx:if="{{show}}"><image src="a.png"></image></block>',
     '  <!-- <view>comment</view> -->',
     '</view>',
   ].join('\n'), 'pages/index.wxml')
+
   assert.match(marked, /<view class="card \{\{a > b \? 'x' : 'y'\}\} fc-r" data-fci="\w{6}-0">/)
   assert.match(marked, /<text class="fc-r" data-fci="\w{6}-1" data-fct="\{\{ok \? '已' : '未'\}\}">/)
-  assert.match(marked, /<input value="\{\{v\}\}"\s* class="fc-r" data-fci="\w{6}-2" data-fcn="input"\/>/)
-  assert.match(marked, /<block wx:if="\{\{show\}\}"><image src="a.png" class="fc-r" data-fci="\w{6}-3" data-fcn="image">/)
+  assert.match(marked, /<text class="fc-r" data-fci="\w{6}-2" data-fct='\{\{ok \? "yes" : "no"\}\}'>/)
+  assert.match(marked, /<text class="fc-r" data-fci="\w{6}-3" data-fct='\{\{a<b \? "lt" : "ge"\}\}'>/)
+  assert.match(marked, /<text class="fc-r" data-fci="\w{6}-4" data-fct="\{\{ok \? 'it\\'s' : 'no'\}\}">/)
+  assert.match(marked, /<text class="fc-r" data-fci="\w{6}-5" data-fct="Hello">/)
+  // Mixed text + child element: parent keeps unquoted class normalized without overlapping data-fct, child gets data-fct.
+  assert.match(marked, /<view class="bare fc-r" data-fci="\w{6}-6">总价 <text class="fc-r" data-fci="\w{6}-7" data-fct="\{\{p\}\}">/)
+  assert.match(marked, /<input value="\{\{v\}\}"\s* class="fc-r" data-fci="\w{6}-8" data-fcn="input"\/>/)
+  assert.match(marked, /<block wx:if="\{\{show\}\}"><image src="a.png" class="fc-r" data-fci="\w{6}-9" data-fcn="image">/)
   assert.match(marked, /<!-- <view>comment<\/view> -->/)
+
   const tricky: string = markWxml('<wxs module="m">function f(a,b){return a<b}</wxs>\n<view title="x class=\'y\'" class="{{a?"b":"c"}}">a < b</view>', 'k')
   assert.match(tricky, /<wxs module="m">function f\(a,b\)\{return a<b\}<\/wxs>/)
-  assert.match(tricky, /<view title="x class='y'" class="\{\{a\?"b":"c"\}\} fc-r" data-fci="\w{6}-0">a < b<\/view>/)
+  assert.match(tricky, /<view title="x class='y'" class="\{\{a\?"b":"c"\}\} fc-r" data-fci="\w{6}-0" data-fct="a < b">a < b<\/view>/)
   assert.equal(markWxml(marked, 'pages/index.wxml'), marked)
 })

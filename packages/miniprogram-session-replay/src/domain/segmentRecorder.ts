@@ -49,14 +49,15 @@ export class SegmentRecorder {
     private readonly now: () => number = Date.now,
   ) {}
 
-  onScreen(screen: Screen): void {
+  /** Records a screen capture. Returns true when a snapshot or diff was appended. */
+  onScreen(screen: Screen): boolean {
     if (!this.followView()) {
-      return
+      return false
     }
     if (this.screen === undefined) {
       this.startSegment(screen, this.now())
       this.pending = true
-      return
+      return true
     }
     const mutations: WireframeMutations | undefined = diffWireframes(this.screen.wireframes, screen.wireframes)
     this.screen = screen
@@ -67,7 +68,9 @@ export class SegmentRecorder {
         data: { source: SOURCE_MUTATION, adds: mutations.adds, removes: mutations.removes, updates: mutations.updates },
       })
       this.pending = true
+      return true
     }
+    return false
   }
 
   onTap(x: number, y: number): void {
