@@ -4,6 +4,7 @@ import { inflate } from 'pako'
 import {
   buildScreen,
   diffWireframes,
+  toGradientFallbackColor,
   toHexColor,
   toSafeImageUrl,
   WireframeIds,
@@ -902,4 +903,79 @@ test('Taro 4 and uni-app Vite plugins mark only matching WXML assets', () => {
   vitePlugin.generateBundle({}, bundle)
   assert.match(bundle['pages/home/index.wxml'].source, /data-fci=/)
   assert.doesNotMatch(bundle['pages/other/index.wxml'].source, /data-fci=/)
+})
+
+test('markWxml wraps pure-text custom component slots in <text> without touching built-in hyphenated tags', () => {
+  const input = '<view><t-button theme="danger">\n  Submit {{label}}\n</t-button><t-card><view>Body</view></t-card><cover-view>Overlay</cover-view></view>'
+  const marked = markWxml(input, 'pages/custom/index.wxml')
+  // Multi-line whitespace around slot text is collapsed so `<text>` does not render stray line breaks
+  assert.match(marked, /<t-button theme="danger" class="fc-r" data-fci="[0-9a-f]+-1"><text class="fc-r" data-fci="[0-9a-f]+-2" data-fct="Submit \{\{label\}\}">Submit \{\{label\}\}<\/text><\/t-button>/)
+  // Custom component with child elements keeps children untouched
+  assert.match(marked, /<t-card class="fc-r" data-fci="[0-9a-f]+-3"><view class="fc-r" data-fci="[0-9a-f]+-4" data-fct="Body">Body<\/view><\/t-card>/)
+  // Built-in cover-view must never get a nested <text>
+  assert.match(marked, /<cover-view class="fc-r" data-fci="[0-9a-f]+-5" data-fct="Overlay">Overlay<\/cover-view>/)
+  // Idempotent on second run
+  assert.equal(markWxml(marked, 'pages/custom/index.wxml'), marked)
+})
+
+test('toGradientFallbackColor and buildScreen fall back to gradient color when background-color is transparent', () => {
+  assert.equal(
+    toGradientFallbackColor('linear-gradient(135deg, rgb(157, 140, 255) 0%, rgb(111, 90, 240) 100%)'),
+    '#9d8cffff',
+  )
+  assert.equal(toGradientFallbackColor('radial-gradient(circle, rgba(0, 0, 0, 0), #ff00aa)'), '#ff00aaff')
+  // First visible stop wins even when hex precedes rgb, and trailing url(#hash) is ignored
+  assert.equal(toGradientFallbackColor('linear-gradient(#ff0000, rgb(0, 0, 255))'), '#ff0000ff')
+  assert.equal(
+    toGradientFallbackColor('linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0)), url("https://cdn.example.com/a.svg#ff0000")'),
+    undefined,
+  )
+  assert.equal(toGradientFallbackColor('url("https://cdn.example.com/bg.png")'), undefined)
+  assert.equal(toGradientFallbackColor('none'), undefined)
+  // Malformed alpha in toHexColor is rejected rather than emitting NaN
+  assert.equal(toHexColor('rgba(1, 2, 3, 1.2.3)'), undefined)
+
+  const screen = buildScreen([
+    node('btn-0', {
+      'background-color': 'rgba(0, 0, 0, 0)',
+      'background-image': 'linear-gradient(135deg, rgb(157, 140, 255), rgb(111, 90, 240))',
+      'border-radius': '8px',
+      dataset: { fci: 'btn-0', fct: 'Save' },
+    }),
+    node('btn-1', {
+      'background-color': 'rgb(10, 20, 30)',
+      'background-image': 'linear-gradient(135deg, rgb(255, 0, 0), rgb(0, 0, 255))',
+    }),
+  ], VIEWPORT, 'mask-sensitive-inputs', new WireframeIds())
+
+  assert.equal(screen.wireframes[0].type, 'shape')
+  assert.equal(screen.wireframes[0].shapeStyle?.backgroundColor, '#9d8cffff')
+  assert.equal(screen.wireframes[1].type, 'text')
+  assert.equal(screen.wireframes[1].text, 'Save')
+  // Solid background-color takes precedence over background-image
+  assert.equal(screen.wireframes[2].shapeStyle?.backgroundColor, '#0a141eff')
+})
+
+test('buildScreen orders position:fixed subtrees by z-index across split query order and intervening components', () => {
+  const screen = buildScreen([
+    // Negative z-index fixed backdrop must stay behind normal flow
+    node('bg-0', { left: 0, top: 0, width: 390, height: 600, position: 'fixed', 'z-index': '-1', 'background-color': 'rgb(5, 5, 5)' }),
+    // Top-level fixed navbar bar in `own` pass before normal-flow page body
+    node('page-0', { left: 0, top: 0, width: 390, height: 600, 'background-color': 'rgb(246, 247, 251)' }),
+    node('nav-0', { left: 0, top: 0, width: 390, height: 87, position: 'fixed', 'z-index': '5000' }),
+    node('nav-1', { left: 0, top: 0, width: 390, height: 87, 'background-color': 'rgb(255, 255, 255)' }),
+    // Intervening child component (different fci prefix, e.g. icon inside navbar) must not break nav's fixed region
+    node('icon-0', { left: 12, top: 52, width: 24, height: 24, 'background-color': 'rgb(0, 0, 0)' }),
+    node('nav-2', { left: 150, top: 50, width: 90, height: 24, dataset: { fci: 'nav-2', fct: 'Navbar' } }),
+    // Unrelated normal-flow header overlapping y=0..48 (different template prefix `hdr`)
+    node('hdr-0', { left: 0, top: 0, width: 390, height: 48, 'background-color': 'rgb(240, 240, 255)' }),
+    // Higher z-index modal fixed on top of navbar
+    node('modal-0', { left: 40, top: 200, width: 310, height: 180, position: 'fixed', 'z-index': '6000', 'background-color': 'rgb(255, 255, 255)' }),
+    // Scrolled tall card in same `nav` prefix that extends past navbar bottom must NOT be lifted
+    node('nav-99', { left: 16, top: 30, width: 358, height: 120, 'background-color': 'rgb(200, 200, 200)' }),
+  ], VIEWPORT, 'mask-sensitive-inputs', new WireframeIds())
+
+  const order = screen.wireframes.map((w) => (w.type === 'text' ? w.text : `${w.x},${w.y}:${w.height}`))
+  // Order: fixed z=-1 backdrop -> normal flow (page, icon, hdr, scrolled card) -> fixed z=5000 navbar (bar, title) -> fixed z=6000 modal
+  assert.deepEqual(order, ['0,0:600', '0,0:600', '12,52:24', '0,0:48', '16,30:120', '0,0:87', 'Navbar', '40,200:180'])
 })

@@ -21,6 +21,44 @@ const NAMED = new Set([
   'image', 'video', 'canvas', 'map', 'camera', 'live-player', 'live-pusher', 'web-view',
   'input', 'textarea', 'scroll-view',
 ])
+// Built-in WeChat tags containing `-` must not be treated as custom components
+// (e.g. `cover-view` forbids nested `<text>` children).
+const BUILTIN_HYPHENATED = new Set([
+  'scroll-view', 'cover-view', 'cover-image', 'rich-text', 'movable-area', 'movable-view',
+  'checkbox-group', 'radio-group', 'picker-view', 'picker-view-column', 'page-container',
+  'page-meta', 'navigation-bar', 'share-element', 'root-portal', 'match-media',
+  'live-player', 'live-pusher', 'open-data', 'web-view', 'official-account',
+  'functional-page-navigator', 'ad-custom', 'voip-room', 'grid-view', 'list-view',
+  'sticky-header', 'sticky-section', 'grid-builder', 'list-builder', 'draggable-sheet',
+  'nested-scroll-header', 'nested-scroll-body', 'open-container', 'keyboard-accessory',
+  'channel-live', 'channel-video', 'store-product', 'store-coupon', 'store-gift',
+  'store-home', 'store-setting',
+])
+
+/**
+ * Collapses newlines and surrounding whitespace outside `{{ }}` so wrapping slotted text in
+ * `<text>` does not introduce literal line breaks (WeChat `<text>` preserves `\n`).
+ */
+function normalizeSlotText(raw) {
+  let out = ''
+  let i = 0
+  while (i < raw.length) {
+    const open = raw.indexOf('{{', i)
+    if (open === -1) {
+      out += raw.slice(i).replace(/\s+/g, ' ')
+      break
+    }
+    out += raw.slice(i, open).replace(/\s+/g, ' ')
+    const close = mustacheEnd(raw, open)
+    if (close === -1) {
+      out += raw.slice(open)
+      break
+    }
+    out += raw.slice(open, close)
+    i = close
+  }
+  return out.trim()
+}
 
 /** Index just past the `}}` that closes the mustache opened at `start`, skipping JS string literals. */
 function mustacheEnd(source, start) {
@@ -98,10 +136,14 @@ function addClass(attributes) {
   return `${attributes} class="${MARK_CLASS}"`
 }
 
+function isCustomComponent(tag) {
+  return tag.includes('-') && !BUILTIN_HYPHENATED.has(tag)
+}
+
 /**
  * Extracts text if the element opened just before `start` contains only text (and optional
- * comments) up to its own closing tag. Returns null when child elements are present so
- * text is not duplicated over child boxes.
+ * comments) up to its own closing tag. Returns `{ text, closeIndex }` or null when child
+ * elements are present so text is not duplicated over child boxes.
  */
 function extractTextOnly(source, start, tag) {
   let out = ''
@@ -124,7 +166,7 @@ function extractTextOnly(source, start, tag) {
       if (source.startsWith(`</${tag}`, i)) {
         const after = source[i + 2 + tag.length]
         if (after === '>' || /\s/.test(after || '')) {
-          return out
+          return { text: out, closeIndex: i }
         }
       }
       if (/[a-zA-Z/]/.test(source[i + 1] || '')) {
@@ -294,13 +336,37 @@ function markWxml(source, fileKey) {
       if (depth === 0 && !/\bcapture-(?:bind|catch|mut-bind):?tap\b/.test(attributes)) {
         attributes += ' capture-bind:tap="__fcReplayTap"'
       }
+      let wrappedSlotText = null
       if (!selfClosing) {
-        const text = extractTextOnly(source, end, tag)
-        if (text !== null) {
-          attributes += formatTextAttribute(text)
+        const extracted = extractTextOnly(source, end, tag)
+        if (extracted !== null) {
+          const textAttr = formatTextAttribute(extracted.text)
+          if (textAttr !== '') {
+            if (isCustomComponent(tag)) {
+              // Custom components with `virtualHost: true` (e.g. UI library buttons) erase their
+              // host node from the render tree, so `data-fct` on the host is never returned by
+              // selector queries. Wrapping slotted text in `<text>` keeps it visible inside `<slot>`.
+              const textFci = `${prefix}-${counter++}`
+              const slotContent = normalizeSlotText(extracted.text)
+              wrappedSlotText = {
+                markup: `<text class="${MARK_CLASS}" data-fci="${textFci}"${textAttr}>${slotContent}</text>`,
+                closeIndex: extracted.closeIndex,
+              }
+            } else {
+              attributes += textAttr
+            }
+          }
         }
         depth++
       }
+      out += `<${tag}${attributes}${selfClosing ? '/>' : '>'}`
+      if (wrappedSlotText) {
+        out += wrappedSlotText.markup
+        i = wrappedSlotText.closeIndex
+      } else {
+        i = end
+      }
+      continue
     }
     out += `<${tag}${attributes}${selfClosing ? '/>' : '>'}`
     i = end

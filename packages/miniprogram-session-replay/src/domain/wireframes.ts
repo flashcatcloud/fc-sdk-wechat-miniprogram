@@ -72,8 +72,9 @@ export const DEFAULT_MAX_WIREFRAMES = 250
 const MAX_IMAGE_URL_LENGTH = 2048
 
 export const QUERY_STYLES = [
-  'background-color', 'color', 'font-size', 'font-family', 'border-radius', 'border-top-width',
-  'border-top-color', 'border-top-style', 'opacity', 'visibility', 'text-align',
+  'background-color', 'background-image', 'color', 'font-size', 'font-family',
+  'border-radius', 'border-top-width', 'border-top-color', 'border-top-style',
+  'opacity', 'visibility', 'text-align', 'position', 'z-index',
   'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
 ]
 
@@ -118,11 +119,63 @@ export function toHexColor(css: unknown): string | undefined {
     return undefined
   }
   const alpha = m[4] === undefined ? 1 : Number(m[4])
-  if (alpha <= 0) {
+  if (!Number.isFinite(alpha) || alpha <= 0) {
     return undefined
   }
   const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
   return `#${hex(Number(m[1]))}${hex(Number(m[2]))}${hex(Number(m[3]))}${hex(alpha * 255)}`
+}
+
+const GRADIENT_START_RE = /^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i
+const COLOR_STOP_RE = /rgba?\(\s*\d+,\s*\d+,\s*\d+(?:,\s*[\d.]+)?\s*\)|#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})\b/gi
+
+/** Returns the argument slice inside the first balanced `(...)` starting at `openParen`. */
+function firstParenSlice(value: string, openParen: number): string {
+  let depth = 0
+  for (let i = openParen; i < value.length; i++) {
+    if (value[i] === '(') depth++
+    else if (value[i] === ')') {
+      depth--
+      if (depth === 0) return value.slice(openParen + 1, i)
+    }
+  }
+  return value.slice(openParen + 1)
+}
+
+/**
+ * Extracts the first visible color stop from a CSS gradient `background-image` so buttons
+ * and badges styled with `linear-gradient(...)` remain visible in wireframes.
+ */
+export function toGradientFallbackColor(css: unknown): string | undefined {
+  const value = String(css ?? '').trim()
+  const startMatch = GRADIENT_START_RE.exec(value)
+  if (!startMatch) {
+    return undefined
+  }
+  // Scope scanning to the first gradient call so trailing `url(...#hash)` layers are ignored.
+  const args = firstParenSlice(value, startMatch[0].length - 1)
+  COLOR_STOP_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = COLOR_STOP_RE.exec(args)) !== null) {
+    if (match[1] === undefined) {
+      const hex = toHexColor(match[0])
+      if (hex !== undefined) {
+        return hex
+      }
+      continue
+    }
+    const raw = match[1].toLowerCase()
+    if (raw.length === 3) {
+      return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}ff`
+    }
+    if (raw.length === 6) {
+      return `#${raw}ff`
+    }
+    if (raw.length === 8 && parseInt(raw.slice(6), 16) > 0) {
+      return `#${raw}`
+    }
+  }
+  return undefined
 }
 
 /** Accepts only safe public HTTPS URLs so local package paths and unsafe schemes never reach the player. */
@@ -182,6 +235,25 @@ function imageModeOf(mode: unknown): string | undefined {
 type Bounds = { left: number; top: number; right: number; bottom: number }
 const EMPTY_BOUNDS: Bounds = { left: 0, top: 0, right: 0, bottom: 0 }
 
+function fciPrefix(templateId: string): string {
+  const dash = templateId.lastIndexOf('-')
+  return dash === -1 ? templateId : templateId.slice(0, dash)
+}
+
+function parseZIndex(value: unknown): number {
+  const n = parseInt(String(value ?? ''), 10)
+  return Number.isFinite(n) ? n : 0
+}
+
+function rectInside(bounds: Bounds, node: QueriedNode, tolerance = 2): boolean {
+  return (
+    node.left >= bounds.left - tolerance &&
+    node.top >= bounds.top - tolerance &&
+    node.left + node.width <= bounds.right + tolerance &&
+    node.top + node.height <= bounds.bottom + tolerance
+  )
+}
+
 /** Picks the enclosing scroll-view bounds when a wx:for template renders multiple scroll-view instances. */
 function pickScrollBounds(candidates: Bounds[] | undefined, node: QueriedNode): Bounds | undefined {
   if (!candidates || candidates.length === 0) {
@@ -222,9 +294,28 @@ export function buildScreen(
 ): Screen {
   const maskImages = options.maskImages ?? privacy === 'mask-all'
   const maxWireframes = options.maxWireframes ?? DEFAULT_MAX_WIREFRAMES
-  const wireframes: Wireframe[] = []
+  const entries: Array<{ wireframe: Wireframe; layer: number; zIndex: number }> = []
+  let hasNonZeroLayer = false
+  const fixedRegions: Array<{ prefix: string; bounds: Bounds; layer: number; zIndex: number; scrollId?: string }> = []
   const occurrences = new Map<string, number>()
   const scrollBounds = new Map<string, Bounds[]>()
+
+  const pushWireframe = (wireframe: Wireframe, layer: number, zIndex: number) => {
+    if (layer !== 0) {
+      hasNonZeroLayer = true
+    }
+    entries.push({ wireframe, layer, zIndex })
+  }
+
+  const findFixedRegion = (prefix: string, node: QueriedNode, scrollId: string | undefined) => {
+    for (let i = fixedRegions.length - 1; i >= 0; i--) {
+      const region = fixedRegions[i]
+      if (region.prefix === prefix && region.scrollId === scrollId && rectInside(region.bounds, node)) {
+        return region
+      }
+    }
+    return undefined
+  }
 
   const recordScroll = (id: string, bounds: Bounds) => {
     let list = scrollBounds.get(id)
@@ -236,7 +327,7 @@ export function buildScreen(
   }
 
   for (const node of nodes) {
-    if (wireframes.length >= maxWireframes) {
+    if (entries.length >= maxWireframes) {
       break
     }
     const templateId = node.dataset?.fci === undefined ? undefined : String(node.dataset.fci)
@@ -278,6 +369,31 @@ export function buildScreen(
       }
       continue
     }
+
+    // Track `position: fixed` regions (e.g. fixed navbars / bottom bars / modals) so their
+    // descendants render at the same stacking layer even when `queryMarkedNodes` splits top-level
+    // nodes from nested descendants or when intervening child components carry another fci prefix.
+    const prefix = fciPrefix(templateId)
+    let layer = 0
+    let zIndex = 0
+    if (node.position === 'fixed') {
+      zIndex = parseZIndex(node['z-index'])
+      layer = zIndex < 0 ? -1 : 1
+      fixedRegions.push({
+        prefix,
+        bounds: { left: x, top: y, right: x + node.width, bottom: y + node.height },
+        layer,
+        zIndex,
+        scrollId: parentScrollId,
+      })
+    } else {
+      const enclosing = findFixedRegion(prefix, node, parentScrollId)
+      if (enclosing) {
+        layer = enclosing.layer
+        zIndex = enclosing.zIndex
+      }
+    }
+
     if (tag === 'scroll-view') {
       recordScroll(templateId, {
         left: Math.max(minLeft, x),
@@ -300,7 +416,7 @@ export function buildScreen(
         const shapeStyle = radius > 0 || opacity < 1
           ? { ...(radius > 0 ? { cornerRadius: radius } : {}), ...(opacity < 1 ? { opacity } : {}) }
           : undefined
-        wireframes.push({
+        pushWireframe({
           id: base,
           type: 'image',
           ...frame,
@@ -308,24 +424,24 @@ export function buildScreen(
           ...(mode ? { imageMode: mode } : {}),
           ...(shapeStyle ? { shapeStyle } : {}),
           ...(borderColor ? { border: { color: borderColor, width: borderWidth } } : {}),
-        })
+        }, layer, zIndex)
       } else {
-        wireframes.push({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS.image })
+        pushWireframe({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS.image }, layer, zIndex)
       }
       continue
     }
 
     if (tag !== undefined && PLACEHOLDER_LABELS[tag] !== undefined) {
-      wireframes.push({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS[tag] })
+      pushWireframe({ id: base, type: 'placeholder', ...frame, label: PLACEHOLDER_LABELS[tag] }, layer, zIndex)
       continue
     }
 
-    const background = toHexColor(node['background-color'])
+    const background = toHexColor(node['background-color']) ?? toGradientFallbackColor(node['background-image'])
     const borderWidth = node['border-top-style'] === 'none' ? 0 : px(node['border-top-width'])
     const borderColor = borderWidth > 0 ? toHexColor(node['border-top-color']) : undefined
     if (background !== undefined || borderColor !== undefined) {
       const radius = px(node['border-radius'])
-      wireframes.push({
+      pushWireframe({
         id: base,
         type: 'shape',
         ...frame,
@@ -335,15 +451,15 @@ export function buildScreen(
           ...(opacity < 1 ? { opacity } : {}),
         },
         ...(borderColor ? { border: { color: borderColor, width: borderWidth } } : {}),
-      })
-      if (wireframes.length >= maxWireframes) {
+      }, layer, zIndex)
+      if (entries.length >= maxWireframes) {
         break
       }
     }
 
     const text = textOf(node, tag, privacy)
     if (text !== undefined && text !== '') {
-      wireframes.push({
+      pushWireframe({
         id: base + 1,
         type: 'text',
         ...frame,
@@ -360,10 +476,13 @@ export function buildScreen(
           },
           alignment: { horizontal: horizontal(node['text-align']), vertical: 'center' },
         },
-      })
+      }, layer, zIndex)
     }
   }
-  return { width: viewport.width, height: viewport.height, wireframes }
+  if (hasNonZeroLayer) {
+    entries.sort((a, b) => a.layer - b.layer || a.zIndex - b.zIndex)
+  }
+  return { width: viewport.width, height: viewport.height, wireframes: entries.map((e) => e.wireframe) }
 }
 
 export interface WireframeMutations {

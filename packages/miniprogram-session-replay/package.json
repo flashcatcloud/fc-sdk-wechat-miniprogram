@@ -27,6 +27,6 @@
     "@flashcatcloud/miniprogram-core": "0.3.1",
     "@flashcatcloud/miniprogram-platform": "0.3.1",
     "@flashcatcloud/miniprogram-rum": "0.3.1",
-    "pako": "^2.1.0"
+    "pako": "^1.0.11 || ^2.1.0"
   }
 }
