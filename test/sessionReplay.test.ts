@@ -12,7 +12,13 @@ import type { QueriedNode, Screen, Wireframe } from '../packages/miniprogram-ses
 import { SegmentRecorder } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
 import type { RumView, Segment } from '../packages/miniprogram-session-replay/src/domain/segmentRecorder'
 import { buildReplayBody, encodeUtf8 } from '../packages/miniprogram-session-replay/src/transport/segmentUploader'
-import { createCaptureController, isSessionSampled } from '../packages/miniprogram-session-replay/src/sessionReplay'
+import { createCaptureController, isSessionSampled, makeSessionReplayPublicApi } from '../packages/miniprogram-session-replay/src/sessionReplay'
+import { startRumAssembly } from '../packages/miniprogram-rum/src/domain/assembly'
+import { LifeCycle, LifeCycleEventType } from '../packages/miniprogram-rum/src/domain/lifeCycle'
+import { startGlobalContext } from '../packages/miniprogram-rum/src/domain/contexts/globalContext'
+import { startUserContext } from '../packages/miniprogram-rum/src/domain/contexts/userContext'
+import type { RumEvent } from '../packages/miniprogram-rum/src/rumEvent.types'
+import type { RumReplayState } from '../packages/miniprogram-rum/src/domain/assembly'
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { markWxml } = require('../packages/miniprogram-session-replay/bin/markWxml')
 
@@ -499,4 +505,112 @@ test('markWxml marks elements, copies text including double quotes and leaves te
   assert.match(tricky, /<wxs module="m">function f\(a,b\)\{return a<b\}<\/wxs>/)
   assert.match(tricky, /<view title="x class='y'" class="\{\{a\?"b":"c"\}\} fc-r" data-fci="\w{6}-0" data-fct="a < b">a < b<\/view>/)
   assert.equal(markWxml(marked, 'pages/index.wxml'), marked)
+})
+
+test('startRumAssembly populates session.has_replay and sampled_for_replay from replay state provider', () => {
+  const lifeCycle = new LifeCycle()
+  const collected: RumEvent[] = []
+  lifeCycle.subscribe(LifeCycleEventType.RUM_EVENT_COLLECTED, (e) => collected.push(e))
+
+  let currentSessionId = '00000000-0000-4000-8000-000000000000'
+  const assembly = startRumAssembly({
+    lifeCycle,
+    configuration: {
+      clientToken: 'token',
+      applicationId: 'app',
+      site: 'browser.flashcat.cloud',
+      sessionSampleRate: 100,
+      trackAnonymousUser: false,
+      eventRateLimiterThreshold: 100,
+      trackPages: true,
+      trackActions: true,
+      trackRequests: true,
+      trackErrors: true,
+      trackPerformance: true,
+      tracing: { enabled: false, sampleRate: 0, headerName: 'traceparent' },
+      flushInterval: 15000,
+      batchBytesLimit: 16384,
+      batchMessagesLimit: 50,
+      debug: false,
+      remoteConfigurationEnabled: false,
+    } as any,
+    sessionManager: {
+      findSession: () => ({ id: currentSessionId, isTracked: true, createdAt: 1000, lastActivity: 1000 }),
+      renew: () => ({ id: currentSessionId, isTracked: true, createdAt: 1000, lastActivity: 1000 }),
+      expand: () => undefined,
+      expire: () => undefined,
+      setForcedSession: () => undefined,
+    } as any,
+    globalContext: startGlobalContext(),
+    userContext: startUserContext(),
+    getCurrentPage: () => ({ id: 'v1', name: 'pages/index/index', startTime: 1000 }),
+    getReplayState: (sessionId): RumReplayState => {
+      const sampled = isSessionSampled(sessionId, 50)
+      return { hasReplay: sampled, sampledForReplay: sampled }
+    },
+    adapter: {
+      getNetworkType: () => undefined,
+      onNetworkStatusChange: () => undefined,
+    } as any,
+  })
+
+  try {
+    lifeCycle.notify(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, {
+      date: 1000,
+      type: 'error',
+      error: { id: 'e1', message: 'boom', source: 'custom' },
+    })
+    currentSessionId = 'ffffffff-0000-4000-8000-000000000000'
+    lifeCycle.notify(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, {
+      date: 2000,
+      type: 'error',
+      error: { id: 'e2', message: 'boom2', source: 'custom' },
+    })
+  } finally {
+    assembly.stop()
+  }
+
+  assert.equal(collected.length, 2)
+  assert.equal(collected[0].session.has_replay, true)
+  assert.equal(collected[0].session.sampled_for_replay, true)
+  assert.equal(collected[1].session.has_replay, false)
+  assert.equal(collected[1].session.sampled_for_replay, false)
+})
+
+test('sessionReplay.init registers replay state provider on RUM API', () => {
+  const globals = globalThis as any
+  const saved = { Page: globals.Page, Component: globals.Component, getCurrentPages: globals.getCurrentPages, wx: globals.wx, setInterval: globals.setInterval, setTimeout: globals.setTimeout }
+  const timers: Array<ReturnType<typeof setTimeout>> = []
+  let provider: ((sessionId: string) => RumReplayState) | undefined
+
+  globals.Page = (opts: any) => opts
+  globals.Component = (opts: any) => opts
+  globals.getCurrentPages = () => []
+  globals.wx = { onAppHide: () => undefined, onAppShow: () => undefined }
+  globals.setInterval = () => 0
+  globals.setTimeout = (fn: () => void, ms: number) => {
+    const id = saved.setTimeout(fn, ms)
+    timers.push(id)
+    return id
+  }
+
+  try {
+    const replayApi = makeSessionReplayPublicApi()
+    replayApi.init(
+      {
+        getInitConfiguration: () => ({ clientToken: 't', applicationId: 'a' }),
+        getInternalContext: () => undefined,
+        setReplayStateProvider: (p: (sessionId: string) => RumReplayState) => {
+          provider = p
+        },
+      } as any,
+      { sessionReplaySampleRate: 50 },
+    )
+    assert.ok(provider)
+    assert.deepEqual(provider('00000000-0000'), { hasReplay: true, sampledForReplay: true })
+    assert.deepEqual(provider('ffffffff-0000'), { hasReplay: false, sampledForReplay: false })
+  } finally {
+    timers.forEach((id) => clearTimeout(id))
+    Object.assign(globals, saved)
+  }
 })

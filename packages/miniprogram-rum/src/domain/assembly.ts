@@ -72,6 +72,11 @@ function isEmptyObject(object: Record<string, unknown>) {
   return Object.keys(object).length === 0
 }
 
+export interface RumReplayState {
+  hasReplay: boolean
+  sampledForReplay: boolean
+}
+
 export function startRumAssembly({
   lifeCycle,
   configuration,
@@ -80,6 +85,7 @@ export function startRumAssembly({
   userContext,
   getCurrentPage,
   findPage,
+  getReplayState,
   adapter,
 }: {
   lifeCycle: LifeCycle
@@ -89,6 +95,7 @@ export function startRumAssembly({
   userContext: ContextManager
   getCurrentPage: () => PageHistoryEntry | undefined
   findPage?: (time: number) => PageHistoryEntry | undefined
+  getReplayState?: (sessionId: string) => RumReplayState
   adapter: PlatformAdapter
 }) {
   const eventRateLimiters = new Map<RumEventType, EventRateLimiter>()
@@ -180,6 +187,7 @@ export function startRumAssembly({
         }
       : rawEvent
 
+    const replayState = getReplayState?.(session.id)
     const rumEvent: RumEvent = {
       ...lockedRawEvent,
       service: configuration.service,
@@ -188,8 +196,8 @@ export function startRumAssembly({
       session: {
         id: session.id,
         type: 'user',
-        has_replay: false,
-        sampled_for_replay: false,
+        has_replay: replayState?.hasReplay ?? false,
+        sampled_for_replay: replayState?.sampledForReplay ?? false,
       },
       view: {
         ...rawView,

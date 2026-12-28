@@ -8,6 +8,7 @@ export { makeRumPublicApi } from './boot/rumPublicApi'
 
 // 导出类型
 export type { RumPublicApi, RumInternalContext } from './boot/rumPublicApi'
+export type { RumReplayState } from './domain/assembly'
 export type {
   BeforeSamplingCallback,
   BeforeSamplingContext,

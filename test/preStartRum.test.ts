@@ -98,6 +98,8 @@ function createTestApi(adapter: TestAdapter) {
       setForcedSession: started.sessionManager.setForcedSession,
       getRemoteConfig: started.getRemoteConfig,
       getInitConfiguration: () => strategy.initConfiguration,
+      getInternalContext: started.getInternalContext,
+      setReplayStateProvider: started.setReplayStateProvider,
     }
     strategy = nextStrategy
     return nextStrategy
@@ -107,6 +109,9 @@ function createTestApi(adapter: TestAdapter) {
     init: (initConfiguration: RumInitConfiguration) => strategy.init(initConfiguration, api as RumPublicApi),
     setForcedSession: () => strategy.setForcedSession(),
     getRemoteConfig: () => strategy.getRemoteConfig(),
+    setReplayStateProvider: (provider: (sessionId: string) => { hasReplay: boolean; sampledForReplay: boolean }) =>
+      strategy.setReplayStateProvider(provider),
+    addError: (message: string) => strategy.addError(message, 'custom'),
     getStarted: () => started!,
   }
   return api

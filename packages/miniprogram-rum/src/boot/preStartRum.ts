@@ -43,6 +43,7 @@ export function createPreStartStrategy(
     getRemoteConfig: () => undefined,
     getInitConfiguration: () => initConfiguration,
     getInternalContext: () => undefined,
+    setReplayStateProvider: (provider) => buffer.push((strategy) => strategy.setReplayStateProvider(provider)),
   }
 
   return preStartStrategy

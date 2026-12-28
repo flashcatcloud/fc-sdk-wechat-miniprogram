@@ -3,6 +3,7 @@ import { monitor, sanitize } from '@flashcatcloud/miniprogram-core'
 import { getDefaultAdapter } from '@flashcatcloud/miniprogram-platform'
 import type { RumInitConfiguration } from '../domain/configuration/configuration'
 import type { ErrorSource } from '../rawRumEvent.types'
+import type { RumReplayState } from '../domain/assembly'
 import { startRum } from './startRum'
 import { createPreStartStrategy } from './preStartRum'
 
@@ -22,6 +23,7 @@ export interface Strategy {
   getRemoteConfig: () => Record<string, unknown> | undefined
   getInitConfiguration: () => RumInitConfiguration | undefined
   getInternalContext: () => RumInternalContext | undefined
+  setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => void
 }
 
 /** Identifiers of what RUM is recording right now; undefined when the session is not tracked. */
@@ -56,6 +58,8 @@ export interface RumPublicApi {
   getRemoteConfig: () => Record<string, unknown> | undefined
   getInitConfiguration: () => RumInitConfiguration | undefined
   getInternalContext: () => RumInternalContext | undefined
+  /** Internal hook used by @flashcatcloud/miniprogram-session-replay to mark RUM events with replay status. */
+  setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => void
 }
 
 export function makeRumPublicApi(): RumPublicApi {
@@ -78,6 +82,7 @@ export function makeRumPublicApi(): RumPublicApi {
       getRemoteConfig: started.getRemoteConfig,
       getInitConfiguration: () => strategy.initConfiguration,
       getInternalContext: started.getInternalContext,
+      setReplayStateProvider: started.setReplayStateProvider,
     }
     strategy = nextStrategy
     return nextStrategy
@@ -110,6 +115,7 @@ export function makeRumPublicApi(): RumPublicApi {
     getRemoteConfig: monitor(() => strategy.getRemoteConfig()),
     getInitConfiguration: monitor(() => strategy.getInitConfiguration()),
     getInternalContext: monitor(() => strategy.getInternalContext()),
+    setReplayStateProvider: monitor((provider) => strategy.setReplayStateProvider(provider)),
   }
 
   return rumPublicApi

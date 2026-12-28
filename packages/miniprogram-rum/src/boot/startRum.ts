@@ -10,6 +10,7 @@ import { startActionCollection } from '../domain/action/actionCollection'
 import { startPerformanceCollection } from '../domain/performance/performanceCollection'
 import { startGlobalContext } from '../domain/contexts/globalContext'
 import { startUserContext } from '../domain/contexts/userContext'
+import type { RumReplayState } from '../domain/assembly'
 import { startRumAssembly } from '../domain/assembly'
 import { startRumBatch } from '../transport/startRumBatch'
 import { LifeCycleEventType } from '../domain/lifeCycle'
@@ -139,6 +140,7 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
 
   const globalContext = startGlobalContext()
   const userContext = startUserContext()
+  let replayStateProvider: ((sessionId: string) => RumReplayState) | undefined
 
   const rumAssembly = startRumAssembly({
     lifeCycle,
@@ -148,6 +150,8 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     userContext,
     getCurrentPage: pageCollection.getCurrentPage,
     findPage: pageCollection.findPage,
+    getReplayState: (sessionId) =>
+      replayStateProvider ? replayStateProvider(sessionId) : { hasReplay: false, sampledForReplay: false },
     adapter,
   })
 
@@ -182,6 +186,9 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
         session_id: session.id,
         view: page ? { id: page.id, name: page.name } : undefined,
       }
+    },
+    setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => {
+      replayStateProvider = provider
     },
     globalContext,
     userContext,

@@ -290,6 +290,13 @@ function startSessionReplay(
   const captureIntervalMs = clampNumber(configuration.captureIntervalMs, DEFAULT_CAPTURE_INTERVAL_MS, 100, 5000)
   const maxWireframes = clampNumber(configuration.maxWireframes, DEFAULT_MAX_WIREFRAMES, 20, 500)
 
+  // Mark RUM events (views, errors, actions, resources) with replay status so console
+  // replay timelines and error-to-replay links include events from sampled sessions.
+  rum.setReplayStateProvider?.((sessionId) => {
+    const sampled = isSessionSampled(sessionId, sampleRate)
+    return { hasReplay: sampled, sampledForReplay: sampled }
+  })
+
   const tags = (['service', 'env', 'version'] as const)
     .filter((name) => rumConfiguration[name])
     .map((name) => `${name}:${String(rumConfiguration[name])}`)
