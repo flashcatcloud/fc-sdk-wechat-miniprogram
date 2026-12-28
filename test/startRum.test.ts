@@ -110,6 +110,31 @@ test('startRum does not emit view events when trackPages is false', () => {
   }
 })
 
+test('startPage ignores non-string page names', () => {
+  const configuration = validateAndBuildRumConfiguration({
+    clientToken: 'token',
+    applicationId: 'app',
+    trackPages: true,
+    trackActions: false,
+    trackPerformance: false,
+    flushInterval: 100000,
+  })!
+  const started = startRum(configuration, createAdapter())
+  const collected: any[] = []
+  started.lifeCycle.subscribe(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, (event) => collected.push(event))
+  try {
+    started.startPage(123 as unknown as string)
+    started.startPage({} as unknown as string)
+    started.startPage('')
+    assert.equal(
+      collected.some((event) => event.type === 'view'),
+      false,
+    )
+  } finally {
+    started.stop()
+  }
+})
+
 test('startRum does not emit RUM events when session is sampled out', () => {
   const configuration = validateAndBuildRumConfiguration({
     clientToken: 'token',

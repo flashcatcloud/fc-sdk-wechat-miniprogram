@@ -100,7 +100,10 @@ export interface RawRumErrorEvent extends RawRumEventBase {
     stack?: string
     source: ErrorSource
     fingerprint?: string
+    type?: string
   }
+  /** Attributes provided with the error through `addError(error, context)`, merged into the event's `context`. */
+  context?: Record<string, unknown>
 }
 
 export interface RawRumActionEvent extends RawRumEventBase {

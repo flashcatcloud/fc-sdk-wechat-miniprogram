@@ -1,12 +1,17 @@
 {
   "name": "@flashcatcloud/miniprogram-core",
-  "version": "0.2.4",
+  "version": "0.3.1",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "miniprogram": "dist",
   "files": [
     "dist"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flashcatcloud/fc-sdk-wechat-miniprogram",
+    "directory": "packages/core"
+  },
   "publishConfig": {
     "access": "public"
   },

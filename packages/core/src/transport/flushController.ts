@@ -29,26 +29,34 @@ export function createFlushController({
   const flushObservable = new Observable<FlushEvent>()
   let bytesCount = 0
   let messagesCount = 0
+  let timer: ReturnType<typeof createTimer> | undefined
 
   const appExitSubscription = appExitObservable?.subscribe(() => {
     flush('page_exit')
   })
 
-  let timer = createTimer(() => flush('timer'), flushInterval)
+  function scheduleFlush() {
+    if (!timer) {
+      timer = createTimer(() => flush('timer'), flushInterval)
+    }
+  }
 
-  function resetTimer() {
-    timer.clear()
-    timer = createTimer(() => flush('timer'), flushInterval)
+  function cancelFlush() {
+    if (timer) {
+      timer.clear()
+      timer = undefined
+    }
   }
 
   function flush(reason: FlushReason) {
     if (messagesCount === 0 && bytesCount === 0 && reason !== 'page_exit') {
+      cancelFlush()
       return
     }
 
     bytesCount = 0
     messagesCount = 0
-    resetTimer()
+    cancelFlush()
     flushObservable.notify({ reason })
   }
 
@@ -58,7 +66,7 @@ export function createFlushController({
       return () => {
         subscription.unsubscribe()
         appExitSubscription?.unsubscribe()
-        timer.clear()
+        cancelFlush()
       }
     }),
     notifyBeforeAddMessage: (bytes) => {
@@ -73,7 +81,9 @@ export function createFlushController({
       if (messagesLimit !== undefined && messagesCount >= messagesLimit) {
         flush('messages_limit')
       } else {
-        resetTimer()
+        // Start the timer on the first message in a batch and leave it running until flush;
+        // resetting on every add starves scheduled flushes whenever regular page updates arrive.
+        scheduleFlush()
       }
     },
   }

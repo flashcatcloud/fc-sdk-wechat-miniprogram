@@ -1,3 +1,4 @@
+const NPM_REGISTRY = 'https://registry.npmjs.org/'
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 function getExpectedVersion(env = process.env, explicitVersion) {
@@ -17,7 +18,7 @@ function getNpmDistTag(version) {
 }
 
 function buildPublishArgs({ dryRun, distTag }) {
-  const args = ['publish', '--access', 'public', '--registry', 'https://registry.npmjs.org/', '--tag', distTag]
+  const args = ['publish', '--access', 'public', '--registry', NPM_REGISTRY, '--tag', distTag]
   if (dryRun) {
     args.push('--dry-run')
   }
@@ -32,6 +33,7 @@ function normalizeVersion(version) {
 }
 
 module.exports = {
+  NPM_REGISTRY,
   getExpectedVersion,
   getNpmDistTag,
   buildPublishArgs,

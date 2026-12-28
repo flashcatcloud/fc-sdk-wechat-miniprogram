@@ -88,6 +88,7 @@ function createTestApi(adapter: TestAdapter) {
       initConfiguration: strategy.initConfiguration,
       addAction: started.addAction,
       addError: started.addError,
+      addProvidedError: started.addProvidedError,
       addTiming: started.addTiming,
       addCustomEvent: started.addCustomEvent,
       setGlobalContext: (context) => started!.globalContext.setContext(context),

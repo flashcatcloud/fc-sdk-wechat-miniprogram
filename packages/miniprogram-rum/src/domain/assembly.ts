@@ -1,7 +1,7 @@
 import type { PlatformAdapter } from '@flashcatcloud/miniprogram-platform'
-import type { ContextManager, SessionManager } from '@flashcatcloud/miniprogram-core'
+import type { Context, ContextManager, SessionManager } from '@flashcatcloud/miniprogram-core'
 import type { EventRateLimiter } from '@flashcatcloud/miniprogram-core'
-import { createEventRateLimiter, generateUUID } from '@flashcatcloud/miniprogram-core'
+import { combine, createEventRateLimiter, generateUUID } from '@flashcatcloud/miniprogram-core'
 import type { LifeCycle } from './lifeCycle'
 import { LifeCycleEventType } from './lifeCycle'
 import type { RawRumEvent, RumEventType } from '../rawRumEvent.types'
@@ -198,7 +198,10 @@ export function startRumAssembly({
         name: rawView?.name || pageName,
       },
       connectivity: connectivityMonitor.getConnectivity(),
-      context: globalContext.getContext(),
+      context:
+        rawEvent.type === 'error' && rawEvent.context
+          ? (combine(globalContext.getContext(), rawEvent.context) as Context)
+          : globalContext.getContext(),
       source: 'miniprogram',
     }
     if (!isEmptyObject(usr)) {

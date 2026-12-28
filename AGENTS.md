@@ -21,5 +21,5 @@ Heading: `## X.Y.Z`, without a `v` prefix.
 
 `.github/workflows/publish-npm.yml`:
 
-- **Push a `vX.Y.Z` tag** on a commit contained in `publish` → publishes the packages to npm, then creates the GitHub Release.
-- **Run it manually on `publish`** with `confirm_publish=yes` → publishes to npm with the version from `packages/core/package.json`. The `CHANGELOG.md` section is checked here too, but no GitHub Release is created; prefer the tag.
+- **Push a `vX.Y.Z` tag** on a commit contained in `publish` → publishes the packages to npm via npm Trusted Publishing (OIDC in the `npm-publish` GitHub environment, which only admits `v*` tags — no `NPM_TOKEN` secret), then creates the GitHub Release.
+- Each published package must declare `repository.url` (`https://github.com/flashcatcloud/fc-sdk-wechat-miniprogram`) and `repository.directory` in its `package.json` for npm provenance verification.

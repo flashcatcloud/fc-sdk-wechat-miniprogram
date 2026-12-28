@@ -33,12 +33,11 @@ declare const wx: {
   getPerformance?: () => MiniProgramPerformance
 }
 
+// Entries carry epoch-millisecond times, so a value can only be reported relative to a known
+// baseline; without one (or before it) it is dropped rather than sent as an epoch timestamp.
 function toRelativeTimestamp(currentTimestamp: number | undefined, baseTimestamp: number | undefined) {
-  if (currentTimestamp === undefined) {
+  if (currentTimestamp === undefined || baseTimestamp === undefined || currentTimestamp < baseTimestamp) {
     return undefined
-  }
-  if (baseTimestamp === undefined || currentTimestamp < baseTimestamp) {
-    return toServerDuration(currentTimestamp)
   }
   return toServerDuration(currentTimestamp - baseTimestamp)
 }
@@ -121,7 +120,6 @@ export function startPerformanceCollection(lifeCycle: LifeCycle, pageObservable:
               },
             })
           }
-          renderStartByRoute.delete(route)
         }
         return
       }

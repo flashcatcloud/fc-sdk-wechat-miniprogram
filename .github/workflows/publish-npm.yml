@@ -4,19 +4,22 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      confirm_publish:
-        description: 'Type "yes" to publish packages to npm'
-        required: true
-        default: 'no'
+
+# Least privilege: only `github-release` needs `contents: write`; `publish-npm` gets OIDC only.
+permissions:
+  contents: read
 
 jobs:
   publish-npm:
-    if: github.event_name == 'push' || github.event.inputs.confirm_publish == 'yes'
     runs-on: ubuntu-latest
+    # npm Trusted Publishing: each package on npm trusts this repository's publish-npm.yml in the
+    # npm-publish environment, and npm exchanges the job's OIDC token for a one-off publish token
+    # per package. No long-lived npm token is stored or rotated. The environment only admits `v*`
+    # tags, so editing this file on a branch cannot publish.
+    environment: npm-publish
     permissions:
-      contents: write
+      contents: read
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -24,16 +27,7 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Validate manual publish branch
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          if [[ "${GITHUB_REF_NAME}" != "publish" ]]; then
-            echo "Manual publish must run from the publish branch. Current ref: ${GITHUB_REF_NAME}"
-            exit 1
-          fi
-
       - name: Validate tag publish branch
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           git fetch origin publish:refs/remotes/origin/publish
           if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/publish; then
@@ -41,22 +35,19 @@ jobs:
             exit 1
           fi
 
+      # Node 24 bundles npm >= 11.5.1, which is required for OIDC Trusted Publishing.
+      # Do not pass `registry-url` here: setup-node would write an empty `_authToken` into ~/.npmrc.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org/'
+          node-version: '24'
 
-      - name: Extract release notes
+      - name: Validate release notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VERSION="${TAG#v}"
-          else
-            VERSION="$(node -p "require('./packages/core/package.json').version")"
-          fi
-          bash .github/scripts/extract-release-notes.sh --changelog CHANGELOG.md --version "$VERSION" --level 2 --output release-notes.md
+          VERSION="${TAG#v}"
+          bash .github/scripts/extract-release-notes.sh --changelog CHANGELOG.md --version "$VERSION" --level 2 --output "$RUNNER_TEMP/release-notes.md"
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
@@ -68,29 +59,32 @@ jobs:
         run: yarn test
 
       - name: Publish packages
-        run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            yarn release:publish --expected-version "${GITHUB_REF_NAME#v}"
-          else
-            yarn release:publish
-          fi
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/release/publish-npm.js --expected-version "${GITHUB_REF_NAME#v}"
+
+  github-release:
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
       - name: Create or update GitHub Release
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          VERSION="${TAG#v}"
+          bash .github/scripts/extract-release-notes.sh --changelog CHANGELOG.md --version "$VERSION" --level 2 --output "$RUNNER_TEMP/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file release-notes.md
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag
+            gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag
           fi
 
   notify-success:
-    needs: publish-npm
+    needs: github-release
     runs-on: ubuntu-latest
     if: success()
     steps:
