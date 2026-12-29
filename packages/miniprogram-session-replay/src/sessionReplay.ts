@@ -507,8 +507,10 @@ function startSessionReplay(
     if (!('__fcReplayTap' in options.methods)) {
       options.methods.__fcReplayTap = captureTapHandler
     }
+    const isComponentPage =
+      typeof options.methods.onLoad === 'function' || typeof options.methods.onShow === 'function'
     for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
-      if (typeof options.methods[hook] === 'function') {
+      if (isComponentPage || typeof options.methods[hook] === 'function') {
         wrapHook(options.methods, hook, run)
       }
     }

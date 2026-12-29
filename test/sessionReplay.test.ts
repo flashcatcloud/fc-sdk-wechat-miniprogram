@@ -997,3 +997,15 @@ test('buildScreen orders position:fixed subtrees by z-index across split query o
   // Order: fixed z=-1 backdrop -> normal flow (page, icon, hdr, scrolled card) -> fixed z=5000 navbar (bar, title) -> fixed z=6000 modal
   assert.deepEqual(order, ['0,0:600', '0,0:600', '12,52:24', '0,0:48', '16,30:120', '0,0:87', 'Navbar', '40,200:180'])
 })
+
+test('markWxml promotes unattributed text-only <block> (Taro text template) to marked <text> while keeping conditional <block> untouched', () => {
+  const taroBase = [
+    '<template name="tmpl_0_9"><block>{{i.v}}</block></template>',
+    '<template name="tmpl_15_container"><block wx:if="{{i.nn === \'9\'}}"><template is="tmpl_0_9" data="{{i:i}}" /></block></template>',
+  ].join('\n')
+  const marked = markWxml(taroBase, 'base.wxml')
+  assert.match(marked, /<template name="tmpl_0_9"><text class="fc-r" data-fci="[0-9a-f]+-0" data-fct="\{\{i\.v\}\}">\{\{i\.v\}\}<\/text><\/template>/)
+  assert.match(marked, /<block wx:if="\{\{i\.nn === '9'\}\}">/)
+  // Idempotent on second run
+  assert.equal(markWxml(marked, 'base.wxml'), marked)
+})

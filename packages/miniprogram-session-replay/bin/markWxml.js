@@ -319,6 +319,23 @@ function markWxml(source, fileKey) {
       // Count <template> in depth so elements inside reusable templates (e.g. Taro base.wxml)
       // do not each receive capture-bind:tap and flood logic-layer IPC on every tap.
       depth++
+    } else if (tag === 'block' && !selfClosing && attributes.trim() === '') {
+      // Taro renders every text node via `<template name="tmpl_0_9"><block>{{i.v}}</block></template>`.
+      // Promote unattributed text-only `<block>` wrappers to marked `<text>` so selector queries
+      // can read text content and bounding boxes.
+      const extracted = extractTextOnly(source, end, 'block')
+      if (extracted !== null) {
+        const textAttr = formatTextAttribute(extracted.text)
+        if (textAttr !== '') {
+          const textFci = `${prefix}-${counter++}`
+          const closeEnd = source.indexOf('>', extracted.closeIndex)
+          if (closeEnd !== -1) {
+            out += `<text class="${MARK_CLASS}" data-fci="${textFci}"${textAttr}>${extracted.text}</text>`
+            i = closeEnd + 1
+            continue
+          }
+        }
+      }
     } else if (!SKIP.has(tag)) {
       const fci = `${prefix}-${counter++}`
       attributes = addClass(attributes)

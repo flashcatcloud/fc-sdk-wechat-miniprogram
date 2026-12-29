@@ -184,3 +184,55 @@ test('pageObservable keeps calling the original handler', () => {
 
   assert.equal(called, 1)
 })
+
+test('pageObservable tracks Component-based pages (e.g. uni-app Vue 3) while ignoring regular components', () => {
+  const globals = globalThis as any
+  const registeredComponents: Record<string, any>[] = []
+  globals.Page = () => {}
+  globals.Component = (options: Record<string, any>) => {
+    registeredComponents.push(options)
+  }
+
+  const { pageObservable, actionObservable, stop } = initPageObservable()
+  const pageEvents: PageEvent[] = []
+  const actions: UserActionEvent[] = []
+  pageObservable.subscribe((event) => pageEvents.push(event))
+  actionObservable.subscribe((event) => actions.push(event))
+
+  // Component-based page (defines onLoad in methods, has this.route at runtime)
+  globals.Component({
+    methods: {
+      onLoad() {},
+      e0() {},
+    },
+  })
+  // Regular UI component (no onLoad/onShow in methods)
+  globals.Component({
+    methods: {
+      onTap() {},
+    },
+  })
+
+  const pageMethods = registeredComponents[0].methods
+  const pageInstance = { route: 'pages/index/index' }
+  pageMethods.onLoad.call(pageInstance, {})
+  pageMethods.onShow.call(pageInstance)
+  pageMethods.onReady.call(pageInstance)
+  pageMethods.e0.call(pageInstance, { type: 'tap', currentTarget: { dataset: { name: 'inc' } }, detail: { x: 10, y: 20 } })
+  // Calling onShow without a page route must not emit a page event
+  pageMethods.onShow.call({})
+  // Regular component tap handler is not wrapped by pageObservable
+  registeredComponents[1].methods.onTap.call({}, { type: 'tap', currentTarget: { dataset: { name: 'btn' } } })
+
+  stop()
+  delete globals.Page
+  delete globals.Component
+
+  assert.deepEqual(
+    pageEvents.map((e) => `${e.route}:${e.lifecycle}`),
+    ['pages/index/index:load', 'pages/index/index:show', 'pages/index/index:ready'],
+  )
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].route, 'pages/index/index')
+  assert.equal(actions[0].targetName, 'inc')
+})
