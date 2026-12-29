@@ -312,3 +312,25 @@ test('switching to an already-loaded tab starts a new view and ignores late hide
     ;(globalThis as any).getCurrentPages = originalGetCurrentPages
   }
 })
+
+test('manual page view is not replaced by same-page show lifecycle events', () => {
+  const originalGetCurrentPages = (globalThis as any).getCurrentPages
+  ;(globalThis as any).getCurrentPages = () => [{ route: 'pages/checkout/index' }]
+
+  const { pageCollection, pageObservable } = setupPageCollection()
+
+  try {
+    pageCollection.startManualPage('checkout-step-2')
+    const manualId = pageCollection.getCurrentPage()?.id
+    assert.ok(manualId)
+
+    pageObservable.notify({ route: 'pages/checkout/index', lifecycle: 'hide', time: 2_000 })
+    pageObservable.notify({ route: 'pages/checkout/index', lifecycle: 'show', time: 2_500 })
+
+    assert.equal(pageCollection.getCurrentPage()?.id, manualId)
+    assert.equal(pageCollection.getCurrentPage()?.name, 'checkout-step-2')
+  } finally {
+    pageCollection.stop()
+    ;(globalThis as any).getCurrentPages = originalGetCurrentPages
+  }
+})

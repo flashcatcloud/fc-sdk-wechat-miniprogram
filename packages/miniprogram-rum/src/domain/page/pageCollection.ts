@@ -308,6 +308,7 @@ export function startPageCollection(
     const renewedPage: PageHistoryEntry = {
       id: generateUUID(),
       name: previousPage.name,
+      route: previousPage.route,
       startTime: session.created,
       isTracked: session.isTracked !== false,
       referrer: previousPage.referrer,
@@ -335,6 +336,7 @@ export function startPageCollection(
       const loadPage: PageHistoryEntry = {
         id: generateUUID(),
         name: event.route || 'unknown',
+        route: event.route || undefined,
         startTime: event.time,
         isTracked: isSessionTracked(),
         loadTime: event.time,
@@ -351,7 +353,7 @@ export function startPageCollection(
       return
     }
 
-    if (event.lifecycle === 'show' && currentPage && event.route && event.route !== currentPage.name) {
+    if (event.lifecycle === 'show' && currentPage && event.route && currentPage.route && event.route !== currentPage.route) {
       // Returning to an already-loaded page (e.g. switchTab) fires onHide on the old page
       // and onShow on the target page without onLoad/onUnload, so start a new view for it.
       const previousPage = currentPage
@@ -363,6 +365,7 @@ export function startPageCollection(
       const switchedPage: PageHistoryEntry = {
         id: generateUUID(),
         name: event.route,
+        route: event.route,
         startTime: event.time,
         isTracked: isSessionTracked(),
         showTime: event.time,
@@ -408,6 +411,7 @@ export function startPageCollection(
       const showPage: PageHistoryEntry = {
         id: generateUUID(),
         name: event.route || 'unknown',
+        route: event.route || undefined,
         startTime: event.time,
         isTracked: isSessionTracked(),
         showTime: event.time,
@@ -429,12 +433,12 @@ export function startPageCollection(
       return
     }
 
-    if (event.lifecycle === 'hide' && currentPage && (!event.route || event.route === currentPage.name)) {
+    if (event.lifecycle === 'hide' && currentPage && (!event.route || !currentPage.route || event.route === currentPage.route)) {
       emitPageHidden(currentPage, event.time, 'hidden')
       return
     }
 
-    if (event.lifecycle === 'unload' && currentPage && (!event.route || event.route === currentPage.name)) {
+    if (event.lifecycle === 'unload' && currentPage && (!event.route || !currentPage.route || event.route === currentPage.route)) {
       emitPageHidden(currentPage, event.time, 'terminated')
       pageHistory.closeActive(event.time)
       currentPage = undefined
