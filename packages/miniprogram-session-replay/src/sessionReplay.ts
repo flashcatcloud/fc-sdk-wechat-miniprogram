@@ -369,10 +369,14 @@ function startSessionReplay(
   rum.setReplayStateProvider?.((sessionId) => {
     const cfg = effectiveConfig()
     if (cfg.sampleRate <= 0 && !cfg.replayOnError) {
-      return { hasReplay: false, sampledForReplay: false }
+      return { hasReplay: false, sampledForReplay: false, replaySampleRate: 0 }
     }
     const sampled = isSessionSampled(sessionId, cfg.sampleRate)
-    return { hasReplay: sampled || releasedSessions.has(sessionId), sampledForReplay: sampled }
+    return {
+      hasReplay: sampled || releasedSessions.has(sessionId),
+      sampledForReplay: sampled,
+      replaySampleRate: cfg.sampleRate,
+    }
   })
 
   // Release the 60s rolling buffer when an accepted error occurs in a withheld session.

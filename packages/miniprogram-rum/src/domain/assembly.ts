@@ -75,6 +75,7 @@ function isEmptyObject(object: Record<string, unknown>) {
 export interface RumReplayState {
   hasReplay: boolean
   sampledForReplay: boolean
+  replaySampleRate?: number
 }
 
 export function startRumAssembly({
@@ -175,6 +176,7 @@ export function startRumAssembly({
       usr.anonymous_id = session.anonymousId
     }
 
+    const replayState = getReplayState?.(session.id)
     const lockedRawEvent: RawRumEvent = rawEvent.type === 'view'
       ? {
           ...rawEvent,
@@ -183,13 +185,13 @@ export function startRumAssembly({
             configuration: {
               ...rawEvent._dd.configuration,
               session_sample_rate: session.sessionSampleRate ?? configuration.sessionSampleRate,
+              session_replay_sample_rate: replayState?.replaySampleRate ?? 0,
               rc_version: session.rcVersion ?? 0,
             },
           },
         }
       : rawEvent
 
-    const replayState = getReplayState?.(session.id)
     const rumEvent: RumEvent = {
       ...lockedRawEvent,
       service: configuration.service,

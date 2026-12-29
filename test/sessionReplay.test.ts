@@ -618,8 +618,8 @@ test('sessionReplay.init registers replay state provider on RUM API', () => {
       { sessionReplaySampleRate: 50 },
     )
     assert.ok(provider)
-    assert.deepEqual(provider('00000000-0000'), { hasReplay: true, sampledForReplay: true })
-    assert.deepEqual(provider('ffffffff-0000'), { hasReplay: false, sampledForReplay: false })
+    assert.deepEqual(provider('00000000-0000'), { hasReplay: true, sampledForReplay: true, replaySampleRate: 50 })
+    assert.deepEqual(provider('ffffffff-0000'), { hasReplay: false, sampledForReplay: false, replaySampleRate: 50 })
   } finally {
     timers.forEach((id) => clearTimeout(id))
     Object.assign(globals, saved)
@@ -703,7 +703,7 @@ test('startRumAssembly triggers onErrorAccepted only after beforeSend accepts an
     globalContext: startGlobalContext(),
     userContext: startUserContext(),
     getCurrentPage: () => ({ id: 'v1', name: 'pages/index/index', startTime: 1000 }),
-    getReplayState: () => ({ hasReplay: false, sampledForReplay: false }),
+    getReplayState: () => ({ hasReplay: false, sampledForReplay: false, replaySampleRate: 25 }),
     onErrorAccepted: () => {
       released++
       return true
@@ -731,6 +731,24 @@ test('startRumAssembly triggers onErrorAccepted only after beforeSend accepts an
     assert.equal(released, 1)
     assert.equal(collected.length, 1)
     assert.equal(collected[0].session.has_replay, true)
+
+    // View event reports effective session_replay_sample_rate in _dd.configuration
+    lifeCycle.notify(LifeCycleEventType.RAW_RUM_EVENT_COLLECTED, {
+      date: 3000,
+      type: 'view',
+      _dd: {
+        document_version: 1,
+        format_version: 2,
+        configuration: {
+          session_sample_rate: 100,
+          session_replay_sample_rate: 0,
+          start_session_replay_recording_manually: false,
+        },
+      },
+      view: { id: 'v1', url: 'pages/index/index', name: 'pages/index/index', is_active: true },
+    } as any)
+    assert.equal(collected.length, 2)
+    assert.equal((collected[1] as any)._dd.configuration.session_replay_sample_rate, 25)
   } finally {
     assembly.stop()
   }
