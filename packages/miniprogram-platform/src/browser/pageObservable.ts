@@ -41,6 +41,8 @@ declare let Page: (options: Record<string, any>) => void
 declare let Component: ((options: Record<string, any>) => void) | undefined
 
 const PAGE_LIFECYCLE_HOOK_NAMES = new Set(['onLoad', 'onShow', 'onReady', 'onHide', 'onUnload'])
+// Replay attaches a root capture-bind:tap handler to sample tap coordinates; never treat it as a RUM action.
+const INTERNAL_HANDLER_NAMES = new Set(['__fcReplayTap'])
 
 // Only genuine user interactions qualify as auto-collected actions. Component
 // events (image load/error, scroll, touchmove, ...) flow through the same page
@@ -117,7 +119,10 @@ export function initPageObservable() {
     requireRoute = false,
   ) {
     const original = options[hookName]
-    options[hookName] = function (...args: any[]) {
+    if (typeof original === 'function' && (original as any).__flashcatPageObserved) {
+      return
+    }
+    const wrapped = function (this: any, ...args: any[]) {
       const page = this as PageInstance | undefined
       const route = page?.route || ''
       if (!requireRoute || route) {
@@ -128,18 +133,30 @@ export function initPageObservable() {
       }
       return original?.apply(this, args)
     }
+    ;(wrapped as any).__flashcatPageObserved = true
+    options[hookName] = wrapped
   }
 
-  function wrapActionHandlers(options: Record<string, any>) {
+  function wrapActionHandlers(options: Record<string, any>, requireRoute = false) {
     Object.keys(options).forEach((key) => {
       const value = options[key]
-      if (typeof value !== 'function' || PAGE_LIFECYCLE_HOOK_NAMES.has(key)) {
+      if (
+        typeof value !== 'function' ||
+        PAGE_LIFECYCLE_HOOK_NAMES.has(key) ||
+        INTERNAL_HANDLER_NAMES.has(key) ||
+        (value as any).__flashcatActionObserved
+      ) {
         return
       }
-      options[key] = function (...args: any[]) {
+      const wrapped = function (this: any, ...args: any[]) {
         const event = args[0]
-        if (event && typeof event.type === 'string' && USER_INTERACTION_EVENT_TYPES.has(event.type)) {
-          const route = this?.route || ''
+        const route = this?.route || ''
+        if (
+          (!requireRoute || route) &&
+          event &&
+          typeof event.type === 'string' &&
+          USER_INTERACTION_EVENT_TYPES.has(event.type)
+        ) {
           actionObservable.notify({
             route,
             type: event.type,
@@ -151,6 +168,8 @@ export function initPageObservable() {
         }
         return value.apply(this, args)
       }
+      ;(wrapped as any).__flashcatActionObserved = true
+      options[key] = wrapped
     })
   }
 
@@ -181,7 +200,7 @@ export function initPageObservable() {
         wrapHook(methods, 'onReady', 'ready', true)
         wrapHook(methods, 'onHide', 'hide', true)
         wrapHook(methods, 'onUnload', 'unload', true)
-        wrapActionHandlers(methods)
+        wrapActionHandlers(methods, true)
       }
       return originalComponent(options)
     }

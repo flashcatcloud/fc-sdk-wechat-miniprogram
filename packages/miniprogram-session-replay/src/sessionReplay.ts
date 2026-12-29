@@ -456,13 +456,15 @@ function startSessionReplay(
     })
   }
 
-  const wrapHook = (options: Record<string, any>, name: string, run: () => void) => {
+  const wrapHook = (options: Record<string, any>, name: string, run: () => void, requireRoute = false) => {
     const original = options[name]
     if (typeof original === 'function' && (original as any).__flashcatReplay) {
       return
     }
     const wrapped = function (this: any, ...args: any[]) {
-      run()
+      if (!requireRoute || this?.route) {
+        run()
+      }
       // A lifetime may name one of the component's methods instead of being a function.
       const target = typeof original === 'string' ? this[original] : original
       return typeof target === 'function' ? target.apply(this, args) : undefined
@@ -511,7 +513,7 @@ function startSessionReplay(
       typeof options.methods.onLoad === 'function' || typeof options.methods.onShow === 'function'
     for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
       if (isComponentPage || typeof options.methods[hook] === 'function') {
-        wrapHook(options.methods, hook, run)
+        wrapHook(options.methods, hook, run, true)
       }
     }
     return originalComponent(options)

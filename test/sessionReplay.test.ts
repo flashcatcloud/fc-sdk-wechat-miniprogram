@@ -1002,10 +1002,13 @@ test('markWxml promotes unattributed text-only <block> (Taro text template) to m
   const taroBase = [
     '<template name="tmpl_0_9"><block>{{i.v}}</block></template>',
     '<template name="tmpl_15_container"><block wx:if="{{i.nn === \'9\'}}"><template is="tmpl_0_9" data="{{i:i}}" /></block></template>',
+    '<view><block>\n  Trimmed\n</block><cover-view><block>KeepInsideCover</block></cover-view></view>',
   ].join('\n')
   const marked = markWxml(taroBase, 'base.wxml')
   assert.match(marked, /<template name="tmpl_0_9"><text class="fc-r" data-fci="[0-9a-f]+-0" data-fct="\{\{i\.v\}\}">\{\{i\.v\}\}<\/text><\/template>/)
   assert.match(marked, /<block wx:if="\{\{i\.nn === '9'\}\}">/)
+  assert.match(marked, /<text class="fc-r" data-fci="[0-9a-f]+-2" data-fct="Trimmed">Trimmed<\/text>/)
+  assert.match(marked, /<cover-view class="fc-r" data-fci="[0-9a-f]+-3"><block>KeepInsideCover<\/block><\/cover-view>/)
   // Idempotent on second run
   assert.equal(markWxml(marked, 'base.wxml'), marked)
 })

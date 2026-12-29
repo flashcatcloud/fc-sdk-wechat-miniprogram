@@ -236,3 +236,17 @@ test('pageObservable tracks Component-based pages (e.g. uni-app Vue 3) while ign
   assert.equal(actions[0].route, 'pages/index/index')
   assert.equal(actions[0].targetName, 'inc')
 })
+
+test('pageObservable skips __fcReplayTap so replay capture-bind:tap does not hijack RUM actions', () => {
+  const { actions, page, cleanup } = setup({
+    __fcReplayTap() {},
+    handleBuy() {},
+  })
+
+  page.__fcReplayTap({ type: 'tap', currentTarget: { dataset: {} }, detail: { x: 10, y: 20 } })
+  page.handleBuy({ type: 'tap', currentTarget: { dataset: { name: 'buy-button' } }, detail: { x: 10, y: 20 } })
+  cleanup()
+
+  assert.equal(actions.length, 1)
+  assert.equal(actions[0].targetName, 'buy-button')
+})
