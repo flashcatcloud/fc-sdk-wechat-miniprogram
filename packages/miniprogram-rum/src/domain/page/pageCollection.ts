@@ -351,6 +351,34 @@ export function startPageCollection(
       return
     }
 
+    if (event.lifecycle === 'show' && currentPage && event.route && event.route !== currentPage.name) {
+      // Returning to an already-loaded page (e.g. switchTab) fires onHide on the old page
+      // and onShow on the target page without onLoad/onUnload, so start a new view for it.
+      const previousPage = currentPage
+      if (previousPage.foregroundStartTime !== undefined || previousPage.updateIntervalId) {
+        emitPageHidden(previousPage, event.time, 'hidden')
+      }
+      pageHistory.closeActive(event.time)
+
+      const switchedPage: PageHistoryEntry = {
+        id: generateUUID(),
+        name: event.route,
+        startTime: event.time,
+        isTracked: isSessionTracked(),
+        showTime: event.time,
+        referrer: previousPage.name,
+        loadingType: 'route_change',
+        documentVersion: 0,
+        foregroundStartTime: event.time,
+        foregroundDuration: 0,
+      }
+      setCurrentPage(switchedPage)
+
+      lifeCycle.notify(LifeCycleEventType.PAGE_EVENT, event)
+      emitViewUpdate(switchedPage)
+      return
+    }
+
     if (event.lifecycle === 'show' && currentPage && currentPage.showTime === undefined) {
       currentPage.showTime = event.time
       if (currentPage.loadTime !== undefined) {
@@ -401,12 +429,12 @@ export function startPageCollection(
       return
     }
 
-    if (event.lifecycle === 'hide' && currentPage) {
+    if (event.lifecycle === 'hide' && currentPage && (!event.route || event.route === currentPage.name)) {
       emitPageHidden(currentPage, event.time, 'hidden')
       return
     }
 
-    if (event.lifecycle === 'unload' && currentPage) {
+    if (event.lifecycle === 'unload' && currentPage && (!event.route || event.route === currentPage.name)) {
       emitPageHidden(currentPage, event.time, 'terminated')
       pageHistory.closeActive(event.time)
       currentPage = undefined
