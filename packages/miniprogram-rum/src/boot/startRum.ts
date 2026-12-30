@@ -151,9 +151,26 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     userContext,
     getCurrentPage: pageCollection.getCurrentPage,
     findPage: pageCollection.findPage,
-    getReplayState: (sessionId) =>
-      replayStateProvider ? replayStateProvider(sessionId) : { hasReplay: false, sampledForReplay: false },
-    onErrorAccepted: (sessionId) => (replayErrorHandler ? replayErrorHandler(sessionId) : false),
+    getReplayState: (sessionId) => {
+      if (!replayStateProvider) {
+        return { hasReplay: false, sampledForReplay: false }
+      }
+      try {
+        return replayStateProvider(sessionId)
+      } catch {
+        return { hasReplay: false, sampledForReplay: false }
+      }
+    },
+    onErrorAccepted: (sessionId) => {
+      if (!replayErrorHandler) {
+        return false
+      }
+      try {
+        return replayErrorHandler(sessionId)
+      } catch {
+        return false
+      }
+    },
     adapter,
   })
 

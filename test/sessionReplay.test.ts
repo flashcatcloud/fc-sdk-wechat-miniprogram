@@ -1012,3 +1012,151 @@ test('markWxml promotes unattributed text-only <block> (Taro text template) to m
   // Idempotent on second run
   assert.equal(markWxml(marked, 'base.wxml'), marked)
 })
+
+test('toSafeImageUrl rejects bare scheme, credentials, and private or local hosts', () => {
+  assert.equal(toSafeImageUrl('https://'), undefined)
+  assert.equal(toSafeImageUrl('https:///path.png'), undefined)
+  assert.equal(toSafeImageUrl('https://user:pass@cdn.example.com/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://localhost/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://127.0.0.1/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://10.0.0.5/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://172.16.1.2/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://192.168.1.1/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://[::1]/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://service.internal/a.png'), undefined)
+  assert.equal(toSafeImageUrl('https://cdn.example.com:8443/a.png?sign=ok'), 'https://cdn.example.com:8443/a.png?sign=ok')
+})
+
+test('remoteConfiguration rejects invalid defaultPrivacyLevel and preserves prior mask configuration', () => {
+  const storage = new Map<string, unknown>()
+  const requests: any[] = []
+  const adapter = {
+    request: (opts: any) => {
+      requests.push(opts)
+      return { abort: () => undefined }
+    },
+    setStorageSync: (k: string, v: unknown) => storage.set(k, v),
+    getStorageSync: (k: string) => storage.get(k),
+    removeStorageSync: (k: string) => storage.delete(k),
+  } as any
+  const config = {
+    clientToken: 'tok-1',
+    applicationId: 'app-1',
+    env: 'prod',
+    version: '1.0.0',
+    sessionSampleRate: 100,
+    remoteConfigurationEnabled: true,
+    remoteConfigurationSource: { site: 'browser.flashcat.cloud' },
+  } as any
+
+  const ctrl = createRemoteConfigurationController(adapter, config)
+  ctrl.fetch(0)
+  requests[0].success({
+    statusCode: 200,
+    header: { ETag: '"v1"' },
+    data: {
+      schema_version: 1,
+      enabled: true,
+      version: 1,
+      rum: { sessionSampleRate: 100, sessionReplaySampleRate: 50, defaultPrivacyLevel: 'mask' },
+      custom: null,
+    },
+  })
+  assert.equal(ctrl.getReplayConfiguration()?.defaultPrivacyLevel, 'mask')
+
+  // Second response has an invalid defaultPrivacyLevel -> must be rejected while keeping prior mask & rate.
+  ctrl.fetch(1)
+  requests[1].success({
+    statusCode: 200,
+    header: { ETag: '"v2"' },
+    data: {
+      schema_version: 1,
+      enabled: true,
+      version: 2,
+      rum: { sessionSampleRate: 100, sessionReplaySampleRate: 0, defaultPrivacyLevel: 'invalid-level' },
+      custom: null,
+    },
+  })
+  assert.equal(ctrl.getReplayConfiguration()?.defaultPrivacyLevel, 'mask')
+  assert.equal(ctrl.getReplayConfiguration()?.sessionReplaySampleRate, 50)
+  ctrl.stop()
+})
+
+test('SegmentRecorder release after >60s idle emits a fresh snapshot and returns true', () => {
+  let now = 1_000
+  const uploaded: Segment[] = []
+  let activeView: { applicationId: string; sessionId: string; viewId: string; withheld: boolean } | undefined = {
+    applicationId: 'app-1',
+    sessionId: 's-1',
+    viewId: 'v-1',
+    withheld: true,
+  }
+  const makeScreen = (label: string) =>
+    buildScreen([node('a-0', { dataset: { fci: 'a-0', fct: label } })], VIEWPORT, 'mask-sensitive-inputs', new WireframeIds())
+  const recorder = new SegmentRecorder(() => activeView, (seg) => uploaded.push(seg), () => now)
+
+  recorder.onScreen(makeScreen('IdlePage'))
+  recorder.flush()
+  assert.equal(uploaded.length, 0)
+
+  // Advance past 60s without any new changes, then release on error.
+  now += 75_000
+  assert.equal(recorder.release('s-1'), true)
+  assert.equal(uploaded.length, 1)
+  assert.equal(uploaded[0].start, now)
+  assert.equal(uploaded[0].index_in_view, 0)
+
+  // Release for an unrelated session with no buffered segments returns false.
+  assert.equal(recorder.release('s-other'), false)
+})
+
+test('SegmentRecorder refreshes expired withheld base before tap and releases previous session on rollover', () => {
+  let now = 1_000
+  const uploaded: Segment[] = []
+  let activeView: { applicationId: string; sessionId: string; viewId: string; withheld: boolean } | undefined = {
+    applicationId: 'app-1',
+    sessionId: 's-old',
+    viewId: 'v-1',
+    withheld: true,
+  }
+  const makeScreen = (label: string) =>
+    buildScreen([node('a-0', { dataset: { fci: 'a-0', fct: label } })], VIEWPORT, 'mask-sensitive-inputs', new WireframeIds())
+  const recorder = new SegmentRecorder(() => activeView, (seg) => uploaded.push(seg), () => now)
+
+  recorder.onScreen(makeScreen('PageA'))
+  recorder.flush()
+
+  // Stay idle for 70s, then tap -> base snapshot must move forward to `now` instead of keeping t=1000.
+  now += 70_000
+  recorder.onTap(50, 80)
+  // Simulate session rollover before old session's error triggers release.
+  activeView = { applicationId: 'app-1', sessionId: 's-new', viewId: 'v-2', withheld: true }
+  assert.equal(recorder.release('s-old'), true)
+  assert.equal(uploaded.length, 1)
+  assert.equal(uploaded[0].session.id, 's-old')
+  assert.equal(uploaded[0].start, now)
+})
+
+test('markWxml handles nested mustache braces, preserves expression spaces, ignores comment markers, and treats swiper-item as built-in', () => {
+  const input = [
+    '<!-- note: data-fci= is injected at build time -->',
+    '<view>{{ {a: {b: 1}}.a.b > 0 ? "ok" : "no" }}</view>',
+    '<view>{{dict[\'a  b\']}}</view>',
+    '<swiper-item>Slide 1</swiper-item>',
+    '<cover-view><custom-badge>3</custom-badge></cover-view>',
+  ].join('')
+  const marked = markWxml(input, 'pages/edge/index.wxml')
+  assert.match(marked, /<view class="fc-r" data-fci="[0-9a-f]+-0"/)
+  assert.match(marked, /data-fct="\{\{dict\['a  b'\]\}\}"/)
+  assert.match(marked, /<swiper-item class="fc-r" data-fci="[0-9a-f]+-2"[^>]*data-fct="Slide 1">Slide 1<\/swiper-item>/)
+  assert.doesNotMatch(marked, /<swiper-item[^>]*><text/)
+  assert.doesNotMatch(marked, /<cover-view[^>]*>.*<text/)
+})
+
+test('plugin filter normalizes ./ prefixes and enforces directory boundaries', () => {
+  const { shouldMarkWxml } = require('../packages/miniprogram-session-replay/plugins/filter')
+  assert.equal(shouldMarkWxml('pages/home/index.wxml', { pages: ['./pages/home'] }), true)
+  assert.equal(shouldMarkWxml('pages/homepage/index.wxml', { pages: ['./pages/home'] }), false)
+  assert.equal(shouldMarkWxml('pages/home/index.wxml', { exclude: ['./pages/home'] }), false)
+  assert.equal(shouldMarkWxml('pages/homepage/index.wxml', { exclude: ['./pages/home'] }), true)
+})

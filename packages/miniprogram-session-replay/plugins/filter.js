@@ -1,26 +1,29 @@
 'use strict'
 
 function normalizeAssetPath(fileName) {
-  return String(fileName).replace(/\\/g, '/').replace(/^\/+/, '')
+  return String(fileName).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
 }
 
 function stripWxmlExt(filePath) {
-  return filePath.endsWith('.wxml') ? filePath.slice(0, -5) : filePath
+  return filePath.replace(/\.wxml$/i, '')
+}
+
+function matchesPattern(filePath, pattern) {
+  const normalized = stripWxmlExt(normalizeAssetPath(pattern)).replace(/\/+$/, '')
+  if (!normalized) return false
+  const withoutExt = stripWxmlExt(filePath)
+  return withoutExt === normalized || withoutExt.startsWith(`${normalized}/`)
 }
 
 function shouldMarkWxml(fileName, options, sharedFiles = []) {
   if (!fileName.endsWith('.wxml')) return false
   const normalized = normalizeAssetPath(fileName)
-  if (
-    Array.isArray(options.exclude) &&
-    options.exclude.some((prefix) => normalized.startsWith(normalizeAssetPath(prefix)))
-  ) {
+  if (Array.isArray(options.exclude) && options.exclude.some((pattern) => matchesPattern(normalized, pattern))) {
     return false
   }
   if (Array.isArray(options.pages) && options.pages.length > 0) {
     if (sharedFiles.includes(normalized)) return true
-    const withoutExt = stripWxmlExt(normalized)
-    return options.pages.some((page) => stripWxmlExt(normalizeAssetPath(page)) === withoutExt)
+    return options.pages.some((pattern) => matchesPattern(normalized, pattern))
   }
   return true
 }

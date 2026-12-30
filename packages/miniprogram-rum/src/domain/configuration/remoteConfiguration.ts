@@ -462,13 +462,22 @@ function parseResponse(data: unknown): ParsedResponse | undefined {
       }
       sessionSampleRate = value.rum.sessionSampleRate
     }
-    if ('sessionReplaySampleRate' in value.rum && isSampleRate(value.rum.sessionReplaySampleRate)) {
+    if ('sessionReplaySampleRate' in value.rum) {
+      if (!isSampleRate(value.rum.sessionReplaySampleRate)) {
+        return undefined
+      }
       sessionReplaySampleRate = value.rum.sessionReplaySampleRate
     }
-    if ('sessionReplayOnError' in value.rum && typeof value.rum.sessionReplayOnError === 'boolean') {
+    if ('sessionReplayOnError' in value.rum) {
+      if (typeof value.rum.sessionReplayOnError !== 'boolean') {
+        return undefined
+      }
       sessionReplayOnError = value.rum.sessionReplayOnError
     }
-    if ('defaultPrivacyLevel' in value.rum && isRemotePrivacyLevel(value.rum.defaultPrivacyLevel)) {
+    if ('defaultPrivacyLevel' in value.rum) {
+      if (!isRemotePrivacyLevel(value.rum.defaultPrivacyLevel)) {
+        return undefined
+      }
       defaultPrivacyLevel = value.rum.defaultPrivacyLevel
     }
   }

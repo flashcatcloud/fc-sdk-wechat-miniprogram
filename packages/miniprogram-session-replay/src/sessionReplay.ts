@@ -486,9 +486,39 @@ function startSessionReplay(
     ['onUnload', onPageLeave],
   ]
 
+  const preserveStaticProperties = <T extends (...args: any[]) => any>(wrapper: T, original: T): T => {
+    const descriptors = Object.getOwnPropertyDescriptors(original)
+    for (const key of Object.keys(descriptors)) {
+      if (key === 'length' || key === 'name' || key === 'prototype') {
+        continue
+      }
+      try {
+        Object.defineProperty(wrapper, key, descriptors[key])
+      } catch {
+        // Ignore non-configurable properties.
+      }
+    }
+    for (const sym of Object.getOwnPropertySymbols(descriptors)) {
+      try {
+        Object.defineProperty(wrapper, sym, (descriptors as Record<symbol, PropertyDescriptor>)[sym])
+      } catch {
+        // Ignore non-configurable symbol properties.
+      }
+    }
+    const proto = Object.getPrototypeOf(original)
+    if (proto && proto !== Function.prototype) {
+      try {
+        Object.setPrototypeOf(wrapper, proto)
+      } catch {
+        // Ignore frozen prototypes.
+      }
+    }
+    return wrapper
+  }
+
   const originalPage = Page
   // eslint-disable-next-line no-global-assign
-  Page = (options: Record<string, any>) => {
+  Page = preserveStaticProperties((options: Record<string, any>) => {
     wrapHandlers(options, PAGE_HOOKS)
     if (!('__fcReplayTap' in options)) {
       options.__fcReplayTap = captureTapHandler
@@ -497,11 +527,11 @@ function startSessionReplay(
       wrapHook(options, hook, run)
     }
     return originalPage(options)
-  }
+  }, originalPage)
 
   const originalComponent = Component
   // eslint-disable-next-line no-global-assign
-  Component = (options: Record<string, any>) => {
+  Component = preserveStaticProperties((options: Record<string, any>) => {
     if (!options.methods || typeof options.methods !== 'object') {
       options.methods = {}
     }
@@ -509,15 +539,16 @@ function startSessionReplay(
     if (!('__fcReplayTap' in options.methods)) {
       options.methods.__fcReplayTap = captureTapHandler
     }
+    const hasBehaviors = Array.isArray(options.behaviors) && options.behaviors.length > 0
     const isComponentPage =
       typeof options.methods.onLoad === 'function' || typeof options.methods.onShow === 'function'
     for (const [hook, run] of PAGE_LIFECYCLE_HOOKS) {
-      if (isComponentPage || typeof options.methods[hook] === 'function') {
+      if ((!hasBehaviors && isComponentPage) || typeof options.methods[hook] === 'function') {
         wrapHook(options.methods, hook, run, true)
       }
     }
     return originalComponent(options)
-  }
+  }, originalComponent)
 
   controller.start()
 

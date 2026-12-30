@@ -178,7 +178,35 @@ export function toGradientFallbackColor(css: unknown): string | undefined {
   return undefined
 }
 
-/** Accepts only safe public HTTPS URLs so local package paths and unsafe schemes never reach the player. */
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4) {
+    const a = Number(ipv4[1])
+    const b = Number(ipv4[2])
+    const c = Number(ipv4[3])
+    const d = Number(ipv4[4])
+    if (a > 255 || b > 255 || c > 255 || d > 255) {
+      return true
+    }
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (host.includes(':')) {
+    // Reject loopback, unspecified, ULA, link-local, and IPv4-mapped IPv6 literals.
+    return host === '::1' || host === '::' || /^f[cd]/i.test(host) || /^fe[89ab]/i.test(host) || host.startsWith('::ffff:')
+  }
+  return false
+}
+
+/** Accepts only safe public HTTPS URLs so local package paths, private hosts, credentials, and unsafe schemes never reach the player. */
 export function toSafeImageUrl(src: unknown): string | undefined {
   if (typeof src !== 'string') {
     return undefined
@@ -189,6 +217,38 @@ export function toSafeImageUrl(src: unknown): string | undefined {
   }
   // Reject quotes, parentheses, backslashes, whitespace and control chars that could break CSS url().
   if (/[\s"'()\\\u0000-\u001f\u007f]/.test(url)) {
+    return undefined
+  }
+  // Parse authority without relying on global URL (missing on older miniprogram runtimes).
+  const rest = url.slice('https://'.length)
+  const sep = rest.search(/[/?#]/)
+  const authority = sep === -1 ? rest : rest.slice(0, sep)
+  if (!authority || authority.includes('@')) {
+    return undefined
+  }
+  let hostname: string
+  if (authority.startsWith('[')) {
+    const closeBracket = authority.indexOf(']')
+    if (closeBracket === -1) {
+      return undefined
+    }
+    hostname = authority.slice(0, closeBracket + 1)
+    const after = authority.slice(closeBracket + 1)
+    if (after && !/^:\d{1,5}$/.test(after)) {
+      return undefined
+    }
+  } else {
+    const colon = authority.indexOf(':')
+    if (colon !== -1) {
+      if (!/^\d{1,5}$/.test(authority.slice(colon + 1))) {
+        return undefined
+      }
+      hostname = authority.slice(0, colon)
+    } else {
+      hostname = authority
+    }
+  }
+  if (!hostname || !/^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)$/.test(hostname) || isPrivateOrLocalHost(hostname)) {
     return undefined
   }
   return url

@@ -250,3 +250,42 @@ test('pageObservable skips __fcReplayTap so replay capture-bind:tap does not hij
   assert.equal(actions.length, 1)
   assert.equal(actions[0].targetName, 'buy-button')
 })
+
+test('pageObservable preserves static properties on global Component and avoids shadowing behavior hooks', () => {
+  const globals = globalThis as any
+  const originalPage = globals.Page
+  const originalComponent = globals.Component
+  const registeredComponents: Array<Record<string, any>> = []
+
+  globals.Page = (options: Record<string, any>) => options
+  const mockComponent: any = (options: Record<string, any>) => {
+    registeredComponents.push(options)
+    return options
+  }
+  mockComponent.typeWith = (tag: string) => `typed:${tag}`
+  globals.Component = mockComponent
+
+  const { stop } = initPageObservable()
+  try {
+    assert.equal(typeof globals.Component.typeWith, 'function')
+    assert.equal(globals.Component.typeWith('card'), 'typed:card')
+
+    // Component with behaviors defines only onShow; onLoad/onHide/onReady/onUnload must NOT be injected.
+    const opts = {
+      behaviors: [{ methods: { onLoad() {} } }],
+      methods: {
+        onShow() {},
+      },
+    }
+    globals.Component(opts)
+    assert.equal(typeof registeredComponents[0].methods.onShow, 'function')
+    assert.equal('onLoad' in registeredComponents[0].methods, false)
+    assert.equal('onHide' in registeredComponents[0].methods, false)
+    assert.equal('onReady' in registeredComponents[0].methods, false)
+    assert.equal('onUnload' in registeredComponents[0].methods, false)
+  } finally {
+    stop()
+    globals.Page = originalPage
+    globals.Component = originalComponent
+  }
+})

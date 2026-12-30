@@ -24,7 +24,7 @@ const NAMED = new Set([
 // Built-in WeChat tags containing `-` must not be treated as custom components
 // (e.g. `cover-view` forbids nested `<text>` children).
 const BUILTIN_HYPHENATED = new Set([
-  'scroll-view', 'cover-view', 'cover-image', 'rich-text', 'movable-area', 'movable-view',
+  'scroll-view', 'swiper-item', 'cover-view', 'cover-image', 'rich-text', 'movable-area', 'movable-view',
   'checkbox-group', 'radio-group', 'picker-view', 'picker-view-column', 'page-container',
   'page-meta', 'navigation-bar', 'share-element', 'root-portal', 'match-media',
   'live-player', 'live-pusher', 'open-data', 'web-view', 'official-account',
@@ -60,9 +60,10 @@ function normalizeSlotText(raw) {
   return out.trim()
 }
 
-/** Index just past the `}}` that closes the mustache opened at `start`, skipping JS string literals. */
+/** Index just past the `}}` that closes the mustache opened at `start`, tracking nested braces and string literals. */
 function mustacheEnd(source, start) {
   let quote = null
+  let braceDepth = 0
   for (let i = start + 2; i < source.length; i++) {
     const c = source[i]
     if (quote) {
@@ -73,8 +74,14 @@ function mustacheEnd(source, start) {
       }
     } else if (c === '"' || c === "'") {
       quote = c
-    } else if (c === '}' && source[i + 1] === '}') {
-      return i + 2
+    } else if (c === '{') {
+      braceDepth++
+    } else if (c === '}') {
+      if (braceDepth > 0) {
+        braceDepth--
+      } else if (source[i + 1] === '}') {
+        return i + 2
+      }
     }
   }
   return -1
@@ -222,7 +229,7 @@ function doubleToSingleStrings(expr) {
 
 /** Formats `data-fct` safely regardless of quotes inside static text or `{{ }}` expressions. */
 function formatTextAttribute(rawText) {
-  const text = rawText.replace(/\s+/g, ' ').trim()
+  const text = normalizeSlotText(rawText)
   if (!text) return ''
   if (!text.includes('"')) return ` data-fct="${text}"`
   if (!text.includes("'")) return ` data-fct='${text}'`
@@ -251,7 +258,7 @@ function formatTextAttribute(rawText) {
  * already marked comes back unchanged.
  */
 function markWxml(source, fileKey) {
-  if (source.includes('data-fci=')) return source
+  if (source.replace(/<!--[\s\S]*?-->/g, '').includes('data-fci=')) return source
   const prefix = crypto.createHash('sha1').update(fileKey).digest('hex').slice(0, 6)
   let out = ''
   let i = 0
@@ -367,7 +374,7 @@ function markWxml(source, fileKey) {
         if (extracted !== null) {
           const textAttr = formatTextAttribute(extracted.text)
           if (textAttr !== '') {
-            if (isCustomComponent(tag)) {
+            if (isCustomComponent(tag) && coverViewDepth === 0) {
               // Custom components with `virtualHost: true` (e.g. UI library buttons) erase their
               // host node from the render tree, so `data-fct` on the host is never returned by
               // selector queries. Wrapping slotted text in `<text>` keeps it visible inside `<slot>`.

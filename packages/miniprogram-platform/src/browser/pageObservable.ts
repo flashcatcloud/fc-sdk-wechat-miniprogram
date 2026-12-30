@@ -44,6 +44,36 @@ const PAGE_LIFECYCLE_HOOK_NAMES = new Set(['onLoad', 'onShow', 'onReady', 'onHid
 // Replay attaches a root capture-bind:tap handler to sample tap coordinates; never treat it as a RUM action.
 const INTERNAL_HANDLER_NAMES = new Set(['__fcReplayTap'])
 
+function preserveStaticProperties<T extends (...args: any[]) => any>(wrapper: T, original: T): T {
+  const descriptors = Object.getOwnPropertyDescriptors(original)
+  for (const key of Object.keys(descriptors)) {
+    if (key === 'length' || key === 'name' || key === 'prototype') {
+      continue
+    }
+    try {
+      Object.defineProperty(wrapper, key, descriptors[key])
+    } catch {
+      // Ignore non-configurable properties on host wrappers.
+    }
+  }
+  for (const sym of Object.getOwnPropertySymbols(descriptors)) {
+    try {
+      Object.defineProperty(wrapper, sym, (descriptors as Record<symbol, PropertyDescriptor>)[sym])
+    } catch {
+      // Ignore non-configurable symbol properties.
+    }
+  }
+  const proto = Object.getPrototypeOf(original)
+  if (proto && proto !== Function.prototype) {
+    try {
+      Object.setPrototypeOf(wrapper, proto)
+    } catch {
+      // Ignore frozen prototypes.
+    }
+  }
+  return wrapper
+}
+
 // Only genuine user interactions qualify as auto-collected actions. Component
 // events (image load/error, scroll, touchmove, ...) flow through the same page
 // handlers — frameworks like Taro even route every event through a single
@@ -174,7 +204,7 @@ export function initPageObservable() {
   }
 
   // eslint-disable-next-line no-global-assign
-  Page = (options: Record<string, any>) => {
+  Page = preserveStaticProperties((options: Record<string, any>) => {
     wrapHook(options, 'onLoad', 'load')
     wrapHook(options, 'onShow', 'show')
     wrapHook(options, 'onReady', 'ready')
@@ -182,28 +212,38 @@ export function initPageObservable() {
     wrapHook(options, 'onUnload', 'unload')
     wrapActionHandlers(options)
     return originalPage(options)
-  }
+  }, originalPage)
 
   if (originalComponent) {
     // Frameworks such as uni-app Vue 3 (and native Component-based WeChat pages) register pages
     // through Component({ methods: { onLoad, onShow, ... } }) instead of Page().
     // eslint-disable-next-line no-global-assign
-    Component = (options: Record<string, any>) => {
+    Component = preserveStaticProperties((options: Record<string, any>) => {
       const methods = options?.methods
       if (
         methods &&
         typeof methods === 'object' &&
         (typeof methods.onLoad === 'function' || typeof methods.onShow === 'function')
       ) {
-        wrapHook(methods, 'onLoad', 'load', true)
-        wrapHook(methods, 'onShow', 'show', true)
-        wrapHook(methods, 'onReady', 'ready', true)
-        wrapHook(methods, 'onHide', 'hide', true)
-        wrapHook(methods, 'onUnload', 'unload', true)
+        const hasBehaviors = Array.isArray(options.behaviors) && options.behaviors.length > 0
+        const hooks: ReadonlyArray<readonly [string, PageLifecycle]> = [
+          ['onLoad', 'load'],
+          ['onShow', 'show'],
+          ['onReady', 'ready'],
+          ['onHide', 'hide'],
+          ['onUnload', 'unload'],
+        ]
+        for (const [hookName, lifecycle] of hooks) {
+          // Do not inject empty lifecycle stubs onto components with behaviors,
+          // which would shadow same-named hooks provided by those behaviors.
+          if (!hasBehaviors || typeof methods[hookName] === 'function') {
+            wrapHook(methods, hookName, lifecycle, true)
+          }
+        }
         wrapActionHandlers(methods, true)
       }
       return originalComponent(options)
-    }
+    }, originalComponent)
   }
 
   return {

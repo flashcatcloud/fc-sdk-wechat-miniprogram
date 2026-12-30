@@ -20,7 +20,7 @@ function walk(dir) {
     const file = path.join(dir, entry.name)
     if (entry.isDirectory()) {
       if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(file)
-    } else if (entry.name.endsWith('.wxml')) {
+    } else if (entry.isFile() && entry.name.endsWith('.wxml')) {
       const source = fs.readFileSync(file, 'utf8')
       const result = markWxml(source, path.relative(root, file))
       if (result !== source) {
