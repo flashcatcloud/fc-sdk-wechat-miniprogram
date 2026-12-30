@@ -7,7 +7,9 @@ export const flashcatRum = makeRumPublicApi()
 export { makeRumPublicApi } from './boot/rumPublicApi'
 
 // 导出类型
-export type { RumPublicApi } from './boot/rumPublicApi'
+export type { RumPublicApi, RumInternalContext } from './boot/rumPublicApi'
+export type { RumReplayState } from './domain/assembly'
+export type { RemoteReplayConfiguration, RemotePrivacyLevel } from './domain/configuration/remoteConfiguration'
 export type {
   BeforeSamplingCallback,
   BeforeSamplingContext,

@@ -3,6 +3,8 @@ import type { PageStateServerEntry, RawRumViewEvent } from '../../rawRumEvent.ty
 export interface PageHistoryEntry {
   id: string
   name: string
+  /** Underlying miniprogram route for auto-tracked pages; omitted for manual pages. */
+  route?: string
   startTime: number
   /** Whether the session owning this page was selected for collection. */
   isTracked?: boolean

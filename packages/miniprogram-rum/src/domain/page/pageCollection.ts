@@ -308,6 +308,7 @@ export function startPageCollection(
     const renewedPage: PageHistoryEntry = {
       id: generateUUID(),
       name: previousPage.name,
+      route: previousPage.route,
       startTime: session.created,
       isTracked: session.isTracked !== false,
       referrer: previousPage.referrer,
@@ -335,6 +336,7 @@ export function startPageCollection(
       const loadPage: PageHistoryEntry = {
         id: generateUUID(),
         name: event.route || 'unknown',
+        route: event.route || undefined,
         startTime: event.time,
         isTracked: isSessionTracked(),
         loadTime: event.time,
@@ -348,6 +350,35 @@ export function startPageCollection(
 
       lifeCycle.notify(LifeCycleEventType.PAGE_EVENT, event)
       emitViewUpdate(loadPage)
+      return
+    }
+
+    if (event.lifecycle === 'show' && currentPage && event.route && currentPage.route && event.route !== currentPage.route) {
+      // Returning to an already-loaded page (e.g. switchTab) fires onHide on the old page
+      // and onShow on the target page without onLoad/onUnload, so start a new view for it.
+      const previousPage = currentPage
+      if (previousPage.foregroundStartTime !== undefined || previousPage.updateIntervalId) {
+        emitPageHidden(previousPage, event.time, 'hidden')
+      }
+      pageHistory.closeActive(event.time)
+
+      const switchedPage: PageHistoryEntry = {
+        id: generateUUID(),
+        name: event.route,
+        route: event.route,
+        startTime: event.time,
+        isTracked: isSessionTracked(),
+        showTime: event.time,
+        referrer: previousPage.name,
+        loadingType: 'route_change',
+        documentVersion: 0,
+        foregroundStartTime: event.time,
+        foregroundDuration: 0,
+      }
+      setCurrentPage(switchedPage)
+
+      lifeCycle.notify(LifeCycleEventType.PAGE_EVENT, event)
+      emitViewUpdate(switchedPage)
       return
     }
 
@@ -380,6 +411,7 @@ export function startPageCollection(
       const showPage: PageHistoryEntry = {
         id: generateUUID(),
         name: event.route || 'unknown',
+        route: event.route || undefined,
         startTime: event.time,
         isTracked: isSessionTracked(),
         showTime: event.time,
@@ -401,12 +433,12 @@ export function startPageCollection(
       return
     }
 
-    if (event.lifecycle === 'hide' && currentPage) {
+    if (event.lifecycle === 'hide' && currentPage && (!event.route || !currentPage.route || event.route === currentPage.route)) {
       emitPageHidden(currentPage, event.time, 'hidden')
       return
     }
 
-    if (event.lifecycle === 'unload' && currentPage) {
+    if (event.lifecycle === 'unload' && currentPage && (!event.route || !currentPage.route || event.route === currentPage.route)) {
       emitPageHidden(currentPage, event.time, 'terminated')
       pageHistory.closeActive(event.time)
       currentPage = undefined

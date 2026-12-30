@@ -72,6 +72,12 @@ function isEmptyObject(object: Record<string, unknown>) {
   return Object.keys(object).length === 0
 }
 
+export interface RumReplayState {
+  hasReplay: boolean
+  sampledForReplay: boolean
+  replaySampleRate?: number
+}
+
 export function startRumAssembly({
   lifeCycle,
   configuration,
@@ -80,6 +86,8 @@ export function startRumAssembly({
   userContext,
   getCurrentPage,
   findPage,
+  getReplayState,
+  onErrorAccepted,
   adapter,
 }: {
   lifeCycle: LifeCycle
@@ -89,6 +97,8 @@ export function startRumAssembly({
   userContext: ContextManager
   getCurrentPage: () => PageHistoryEntry | undefined
   findPage?: (time: number) => PageHistoryEntry | undefined
+  getReplayState?: (sessionId: string) => RumReplayState
+  onErrorAccepted?: (sessionId: string) => boolean
   adapter: PlatformAdapter
 }) {
   const eventRateLimiters = new Map<RumEventType, EventRateLimiter>()
@@ -166,6 +176,7 @@ export function startRumAssembly({
       usr.anonymous_id = session.anonymousId
     }
 
+    const replayState = getReplayState?.(session.id)
     const lockedRawEvent: RawRumEvent = rawEvent.type === 'view'
       ? {
           ...rawEvent,
@@ -174,6 +185,7 @@ export function startRumAssembly({
             configuration: {
               ...rawEvent._dd.configuration,
               session_sample_rate: session.sessionSampleRate ?? configuration.sessionSampleRate,
+              session_replay_sample_rate: replayState?.replaySampleRate ?? 0,
               rc_version: session.rcVersion ?? 0,
             },
           },
@@ -188,8 +200,8 @@ export function startRumAssembly({
       session: {
         id: session.id,
         type: 'user',
-        has_replay: false,
-        sampled_for_replay: false,
+        has_replay: replayState?.hasReplay ?? false,
+        sampled_for_replay: replayState?.sampledForReplay ?? false,
       },
       view: {
         ...rawView,
@@ -210,6 +222,11 @@ export function startRumAssembly({
 
     const allow = configuration.beforeSend ? configuration.beforeSend(rumEvent) !== false : true
     if (allow) {
+      // Trigger on-error replay release only after beforeSend accepts the error, and flip
+      // has_replay on the triggering error event itself so the console links them.
+      if (rumEvent.type === 'error' && onErrorAccepted?.(session.id)) {
+        rumEvent.session.has_replay = true
+      }
       lifeCycle.notify(LifeCycleEventType.RUM_EVENT_COLLECTED, rumEvent)
     }
   })

@@ -4,7 +4,8 @@ import { markInternalRequest } from '@flashcatcloud/miniprogram-platform'
 import type { RumConfiguration } from './configuration'
 
 const CONFIG_PATH = '/api/v2/rum/config'
-const CACHE_FORMAT_VERSION = 2
+const CACHE_FORMAT_VERSION = 3
+const PREVIOUS_CACHE_FORMAT_VERSION = 2
 const REQUEST_TIMEOUT = 10_000
 const RETRY_DELAYS = [5_000, 60_000]
 
@@ -12,6 +13,14 @@ export const REMOTE_CONFIGURATION_STORAGE_KEY_PREFIX = '_fc_rum_remote_config_v2
 const REMOTE_CONFIGURATION_INDEX_KEY_PREFIX = '_fc_rum_remote_config_index_v2_'
 const LEGACY_STORAGE_KEY_PREFIX = '_fc_rum_remote_config_v1_'
 const LEGACY_INDEX_KEY_PREFIX = '_fc_rum_remote_config_index_v1_'
+
+export type RemotePrivacyLevel = 'mask' | 'mask-user-input' | 'allow'
+
+export interface RemoteReplayConfiguration {
+  sessionReplaySampleRate?: number
+  sessionReplayOnError?: boolean
+  defaultPrivacyLevel?: RemotePrivacyLevel
+}
 
 export interface SessionConfigurationSnapshot {
   sessionSampleRate: number
@@ -21,12 +30,15 @@ export interface SessionConfigurationSnapshot {
 
 interface RemoteConfigurationState {
   sessionSampleRate?: number
+  sessionReplaySampleRate?: number
+  sessionReplayOnError?: boolean
+  defaultPrivacyLevel?: RemotePrivacyLevel
   rcVersion: number
   custom: Record<string, unknown> | null
 }
 
 interface CachedRemoteConfiguration extends RemoteConfigurationState {
-  formatVersion: 2
+  formatVersion: 2 | 3
   etag?: string
 }
 
@@ -38,6 +50,7 @@ interface RemoteConfigurationDependencies {
 
 export interface RemoteConfigurationController {
   getSessionConfiguration: () => SessionConfigurationSnapshot
+  getReplayConfiguration: () => RemoteReplayConfiguration
   getRemoteConfig: () => Record<string, unknown> | undefined
   setSessionSampleRateChangeHandler: (handler: (previousRate: number, nextRate: number) => void) => void
   fetch: (appliedVersion?: number) => void
@@ -62,6 +75,7 @@ export function createRemoteConfigurationController(
   if (!configuration.remoteConfigurationEnabled) {
     return {
       getSessionConfiguration: () => initialSnapshot,
+      getReplayConfiguration: () => ({}),
       getRemoteConfig: () => undefined,
       setSessionSampleRateChangeHandler: () => undefined,
       fetch: () => undefined,
@@ -86,6 +100,7 @@ export function createRemoteConfigurationController(
   if (!endpoint) {
     return {
       getSessionConfiguration: getEffectiveSnapshot,
+      getReplayConfiguration: () => ({}),
       getRemoteConfig: () => undefined,
       setSessionSampleRateChangeHandler: () => undefined,
       fetch: () => undefined,
@@ -166,7 +181,9 @@ export function createRemoteConfigurationController(
         return
       }
       currentState = normalizeRemoteState(parsed)
-      etag = parsed.etag
+      // Drop ETag from older v2 caches (which predate replay knobs) so the first fetch
+      // after upgrading gets a full 200 response instead of a 304 without replay settings.
+      etag = parsed.formatVersion === CACHE_FORMAT_VERSION ? parsed.etag : undefined
       hasRemoteConfiguration = true
       highestKnownVersion = currentState.rcVersion
     } catch {
@@ -195,6 +212,7 @@ export function createRemoteConfigurationController(
       ...(parsed.enabled && parsed.sessionSampleRate !== undefined
         ? { sessionSampleRate: parsed.sessionSampleRate }
         : {}),
+      ...(parsed.enabled ? pickReplayFields(parsed) : {}),
       rcVersion: parsed.version,
       custom: parsed.enabled ? parsed.custom : null,
     }
@@ -360,6 +378,7 @@ export function createRemoteConfigurationController(
 
   return {
     getSessionConfiguration: getEffectiveSnapshot,
+    getReplayConfiguration: () => pickReplayFields(currentState),
     getRemoteConfig: () => {
       const custom = cloneCustom(currentState.custom)
       return custom || undefined
@@ -404,6 +423,9 @@ interface ParsedConfiguration {
   enabled: boolean
   version: number
   sessionSampleRate?: number
+  sessionReplaySampleRate?: number
+  sessionReplayOnError?: boolean
+  defaultPrivacyLevel?: RemotePrivacyLevel
   custom: Record<string, unknown> | null
 }
 
@@ -430,11 +452,34 @@ function parseResponse(data: unknown): ParsedResponse | undefined {
   }
 
   let sessionSampleRate: number | undefined
-  if (isRecord(value.rum) && 'sessionSampleRate' in value.rum) {
-    if (!isSampleRate(value.rum.sessionSampleRate)) {
-      return undefined
+  let sessionReplaySampleRate: number | undefined
+  let sessionReplayOnError: boolean | undefined
+  let defaultPrivacyLevel: RemotePrivacyLevel | undefined
+  if (isRecord(value.rum)) {
+    if ('sessionSampleRate' in value.rum) {
+      if (!isSampleRate(value.rum.sessionSampleRate)) {
+        return undefined
+      }
+      sessionSampleRate = value.rum.sessionSampleRate
     }
-    sessionSampleRate = value.rum.sessionSampleRate
+    if ('sessionReplaySampleRate' in value.rum) {
+      if (!isSampleRate(value.rum.sessionReplaySampleRate)) {
+        return undefined
+      }
+      sessionReplaySampleRate = value.rum.sessionReplaySampleRate
+    }
+    if ('sessionReplayOnError' in value.rum) {
+      if (typeof value.rum.sessionReplayOnError !== 'boolean') {
+        return undefined
+      }
+      sessionReplayOnError = value.rum.sessionReplayOnError
+    }
+    if ('defaultPrivacyLevel' in value.rum) {
+      if (!isRemotePrivacyLevel(value.rum.defaultPrivacyLevel)) {
+        return undefined
+      }
+      defaultPrivacyLevel = value.rum.defaultPrivacyLevel
+    }
   }
 
   const custom = isRecord(value.custom) ? cloneCustom(value.custom) : null
@@ -444,16 +489,25 @@ function parseResponse(data: unknown): ParsedResponse | undefined {
     enabled: value.enabled,
     version: value.version,
     sessionSampleRate,
+    sessionReplaySampleRate,
+    sessionReplayOnError,
+    defaultPrivacyLevel,
     custom,
   }
 }
 
 function isCachedRemoteConfiguration(value: unknown): value is CachedRemoteConfiguration {
-  if (!isRecord(value) || value.formatVersion !== CACHE_FORMAT_VERSION) {
+  if (
+    !isRecord(value) ||
+    (value.formatVersion !== CACHE_FORMAT_VERSION && value.formatVersion !== PREVIOUS_CACHE_FORMAT_VERSION)
+  ) {
     return false
   }
   return (
     (value.sessionSampleRate === undefined || isSampleRate(value.sessionSampleRate)) &&
+    (value.sessionReplaySampleRate === undefined || isSampleRate(value.sessionReplaySampleRate)) &&
+    (value.sessionReplayOnError === undefined || typeof value.sessionReplayOnError === 'boolean') &&
+    (value.defaultPrivacyLevel === undefined || isRemotePrivacyLevel(value.defaultPrivacyLevel)) &&
     isRemoteVersion(value.rcVersion) &&
     (value.custom === undefined || isRecord(value.custom) || value.custom === null) &&
     (value.etag === undefined || typeof value.etag === 'string')
@@ -464,9 +518,20 @@ function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function pickReplayFields(source: RemoteReplayConfiguration): RemoteReplayConfiguration {
+  return {
+    ...(source.sessionReplaySampleRate !== undefined
+      ? { sessionReplaySampleRate: source.sessionReplaySampleRate }
+      : {}),
+    ...(source.sessionReplayOnError !== undefined ? { sessionReplayOnError: source.sessionReplayOnError } : {}),
+    ...(source.defaultPrivacyLevel !== undefined ? { defaultPrivacyLevel: source.defaultPrivacyLevel } : {}),
+  }
+}
+
 function normalizeRemoteState(state: CachedRemoteConfiguration): RemoteConfigurationState {
   return {
     ...(state.sessionSampleRate !== undefined ? { sessionSampleRate: state.sessionSampleRate } : {}),
+    ...pickReplayFields(state),
     rcVersion: state.rcVersion,
     custom: isRecord(state.custom) ? cloneCustom(state.custom) : null,
   }
@@ -486,6 +551,10 @@ function cloneCustom(custom: Record<string, unknown> | null): Record<string, unk
 
 function isSampleRate(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100
+}
+
+function isRemotePrivacyLevel(value: unknown): value is RemotePrivacyLevel {
+  return value === 'mask' || value === 'mask-user-input' || value === 'allow'
 }
 
 function isRemoteVersion(value: unknown): value is number {

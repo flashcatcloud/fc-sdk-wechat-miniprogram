@@ -38,6 +38,41 @@ interface PageInstance {
 }
 
 declare let Page: (options: Record<string, any>) => void
+declare let Component: ((options: Record<string, any>) => void) | undefined
+
+const PAGE_LIFECYCLE_HOOK_NAMES = new Set(['onLoad', 'onShow', 'onReady', 'onHide', 'onUnload'])
+// Replay attaches a root capture-bind:tap handler to sample tap coordinates; never treat it as a RUM action.
+const INTERNAL_HANDLER_NAMES = new Set(['__fcReplayTap'])
+
+function preserveStaticProperties<T extends (...args: any[]) => any>(wrapper: T, original: T): T {
+  const descriptors = Object.getOwnPropertyDescriptors(original)
+  for (const key of Object.keys(descriptors)) {
+    if (key === 'length' || key === 'name' || key === 'prototype') {
+      continue
+    }
+    try {
+      Object.defineProperty(wrapper, key, descriptors[key])
+    } catch {
+      // Ignore non-configurable properties on host wrappers.
+    }
+  }
+  for (const sym of Object.getOwnPropertySymbols(descriptors)) {
+    try {
+      Object.defineProperty(wrapper, sym, (descriptors as Record<symbol, PropertyDescriptor>)[sym])
+    } catch {
+      // Ignore non-configurable symbol properties.
+    }
+  }
+  const proto = Object.getPrototypeOf(original)
+  if (proto && proto !== Function.prototype) {
+    try {
+      Object.setPrototypeOf(wrapper, proto)
+    } catch {
+      // Ignore frozen prototypes.
+    }
+  }
+  return wrapper
+}
 
 // Only genuine user interactions qualify as auto-collected actions. Component
 // events (image load/error, scroll, touchmove, ...) flow through the same page
@@ -76,6 +111,7 @@ export function initPageObservable() {
   const actionObservable = new Observable<UserActionEvent>()
   const setDataObservable = new Observable<SetDataEvent>()
   const originalPage = Page
+  const originalComponent = typeof Component === 'function' ? Component : undefined
 
   function registerSetDataListener(page: PageInstance | undefined) {
     if (
@@ -106,29 +142,51 @@ export function initPageObservable() {
     }
   }
 
-  function wrapHook(options: Record<string, any>, hookName: string, lifecycle: PageLifecycle) {
+  function wrapHook(
+    options: Record<string, any>,
+    hookName: string,
+    lifecycle: PageLifecycle,
+    requireRoute = false,
+  ) {
     const original = options[hookName]
-    options[hookName] = function (...args: any[]) {
+    if (typeof original === 'function' && (original as any).__flashcatPageObserved) {
+      return
+    }
+    const wrapped = function (this: any, ...args: any[]) {
       const page = this as PageInstance | undefined
       const route = page?.route || ''
-      if (hookName === 'onLoad' || hookName === 'onShow') {
-        registerSetDataListener(page)
+      if (!requireRoute || route) {
+        if (hookName === 'onLoad' || hookName === 'onShow') {
+          registerSetDataListener(page)
+        }
+        pageObservable.notify({ route, lifecycle, time: Date.now() })
       }
-      pageObservable.notify({ route, lifecycle, time: Date.now() })
       return original?.apply(this, args)
     }
+    ;(wrapped as any).__flashcatPageObserved = true
+    options[hookName] = wrapped
   }
 
-  function wrapActionHandlers(options: Record<string, any>) {
+  function wrapActionHandlers(options: Record<string, any>, requireRoute = false) {
     Object.keys(options).forEach((key) => {
       const value = options[key]
-      if (typeof value !== 'function') {
+      if (
+        typeof value !== 'function' ||
+        PAGE_LIFECYCLE_HOOK_NAMES.has(key) ||
+        INTERNAL_HANDLER_NAMES.has(key) ||
+        (value as any).__flashcatActionObserved
+      ) {
         return
       }
-      options[key] = function (...args: any[]) {
+      const wrapped = function (this: any, ...args: any[]) {
         const event = args[0]
-        if (event && typeof event.type === 'string' && USER_INTERACTION_EVENT_TYPES.has(event.type)) {
-          const route = this?.route || ''
+        const route = this?.route || ''
+        if (
+          (!requireRoute || route) &&
+          event &&
+          typeof event.type === 'string' &&
+          USER_INTERACTION_EVENT_TYPES.has(event.type)
+        ) {
           actionObservable.notify({
             route,
             type: event.type,
@@ -140,11 +198,13 @@ export function initPageObservable() {
         }
         return value.apply(this, args)
       }
+      ;(wrapped as any).__flashcatActionObserved = true
+      options[key] = wrapped
     })
   }
 
   // eslint-disable-next-line no-global-assign
-  Page = (options: Record<string, any>) => {
+  Page = preserveStaticProperties((options: Record<string, any>) => {
     wrapHook(options, 'onLoad', 'load')
     wrapHook(options, 'onShow', 'show')
     wrapHook(options, 'onReady', 'ready')
@@ -152,6 +212,38 @@ export function initPageObservable() {
     wrapHook(options, 'onUnload', 'unload')
     wrapActionHandlers(options)
     return originalPage(options)
+  }, originalPage)
+
+  if (originalComponent) {
+    // Frameworks such as uni-app Vue 3 (and native Component-based WeChat pages) register pages
+    // through Component({ methods: { onLoad, onShow, ... } }) instead of Page().
+    // eslint-disable-next-line no-global-assign
+    Component = preserveStaticProperties((options: Record<string, any>) => {
+      const methods = options?.methods
+      if (
+        methods &&
+        typeof methods === 'object' &&
+        (typeof methods.onLoad === 'function' || typeof methods.onShow === 'function')
+      ) {
+        const hasBehaviors = Array.isArray(options.behaviors) && options.behaviors.length > 0
+        const hooks: ReadonlyArray<readonly [string, PageLifecycle]> = [
+          ['onLoad', 'load'],
+          ['onShow', 'show'],
+          ['onReady', 'ready'],
+          ['onHide', 'hide'],
+          ['onUnload', 'unload'],
+        ]
+        for (const [hookName, lifecycle] of hooks) {
+          // Do not inject empty lifecycle stubs onto components with behaviors,
+          // which would shadow same-named hooks provided by those behaviors.
+          if (!hasBehaviors || typeof methods[hookName] === 'function') {
+            wrapHook(methods, hookName, lifecycle, true)
+          }
+        }
+        wrapActionHandlers(methods, true)
+      }
+      return originalComponent(options)
+    }, originalComponent)
   }
 
   return {
@@ -161,6 +253,10 @@ export function initPageObservable() {
     stop: () => {
       // eslint-disable-next-line no-global-assign
       Page = originalPage
+      if (originalComponent) {
+        // eslint-disable-next-line no-global-assign
+        Component = originalComponent
+      }
     },
   }
 }

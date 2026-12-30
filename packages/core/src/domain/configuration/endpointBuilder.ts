@@ -2,7 +2,7 @@ import { generateUUID } from '../../tools/utils/stringUtils'
 import { now } from '../../tools/utils/timeUtils'
 import { SDK_VERSION } from './sdkVersion'
 
-export type TrackType = 'rum'
+export type TrackType = 'rum' | 'replay'
 
 /**
  * proxy 为函数类型时的签名

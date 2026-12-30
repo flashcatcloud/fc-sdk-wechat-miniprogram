@@ -10,6 +10,7 @@ import { startActionCollection } from '../domain/action/actionCollection'
 import { startPerformanceCollection } from '../domain/performance/performanceCollection'
 import { startGlobalContext } from '../domain/contexts/globalContext'
 import { startUserContext } from '../domain/contexts/userContext'
+import type { RumReplayState } from '../domain/assembly'
 import { startRumAssembly } from '../domain/assembly'
 import { startRumBatch } from '../transport/startRumBatch'
 import { LifeCycleEventType } from '../domain/lifeCycle'
@@ -139,6 +140,8 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
 
   const globalContext = startGlobalContext()
   const userContext = startUserContext()
+  let replayStateProvider: ((sessionId: string) => RumReplayState) | undefined
+  let replayErrorHandler: ((sessionId: string) => boolean) | undefined
 
   const rumAssembly = startRumAssembly({
     lifeCycle,
@@ -148,6 +151,26 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     userContext,
     getCurrentPage: pageCollection.getCurrentPage,
     findPage: pageCollection.findPage,
+    getReplayState: (sessionId) => {
+      if (!replayStateProvider) {
+        return { hasReplay: false, sampledForReplay: false }
+      }
+      try {
+        return replayStateProvider(sessionId)
+      } catch {
+        return { hasReplay: false, sampledForReplay: false }
+      }
+    },
+    onErrorAccepted: (sessionId) => {
+      if (!replayErrorHandler) {
+        return false
+      }
+      try {
+        return replayErrorHandler(sessionId)
+      } catch {
+        return false
+      }
+    },
     adapter,
   })
 
@@ -171,6 +194,25 @@ export function startRum(configuration: RumConfiguration, adapter: PlatformAdapt
     lifeCycle,
     sessionManager,
     getRemoteConfig: remoteConfigurationController.getRemoteConfig,
+    getReplayRemoteConfig: remoteConfigurationController.getReplayConfiguration,
+    getInternalContext: () => {
+      const session = sessionManager.findSession()
+      if (!session || !session.isTracked) {
+        return undefined
+      }
+      const page = pageCollection.getCurrentPage()
+      return {
+        application_id: configuration.applicationId,
+        session_id: session.id,
+        view: page ? { id: page.id, name: page.name } : undefined,
+      }
+    },
+    setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => {
+      replayStateProvider = provider
+    },
+    setReplayErrorHandler: (handler: (sessionId: string) => boolean) => {
+      replayErrorHandler = handler
+    },
     globalContext,
     userContext,
     addAction: actionCollection?.addAction || (() => undefined),

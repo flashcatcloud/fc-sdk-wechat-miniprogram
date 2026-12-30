@@ -3,6 +3,8 @@ import { monitor, sanitize } from '@flashcatcloud/miniprogram-core'
 import { getDefaultAdapter } from '@flashcatcloud/miniprogram-platform'
 import type { RumInitConfiguration } from '../domain/configuration/configuration'
 import type { ErrorSource } from '../rawRumEvent.types'
+import type { RumReplayState } from '../domain/assembly'
+import type { RemoteReplayConfiguration } from '../domain/configuration/remoteConfiguration'
 import { startRum } from './startRum'
 import { createPreStartStrategy } from './preStartRum'
 
@@ -20,7 +22,18 @@ export interface Strategy {
   stopSession: () => void
   setForcedSession: () => void
   getRemoteConfig: () => Record<string, unknown> | undefined
+  getReplayRemoteConfig: () => RemoteReplayConfiguration
   getInitConfiguration: () => RumInitConfiguration | undefined
+  getInternalContext: () => RumInternalContext | undefined
+  setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => void
+  setReplayErrorHandler: (handler: (sessionId: string) => boolean) => void
+}
+
+/** Identifiers of what RUM is recording right now; undefined when the session is not tracked. */
+export interface RumInternalContext {
+  application_id: string
+  session_id: string
+  view?: { id: string; name: string }
 }
 
 export interface RumPublicApi {
@@ -46,7 +59,14 @@ export interface RumPublicApi {
   stopSession: () => void
   setForcedSession: () => void
   getRemoteConfig: () => Record<string, unknown> | undefined
+  /** Internal hook returning replay-related fields from remote configuration. */
+  getReplayRemoteConfig: () => RemoteReplayConfiguration
   getInitConfiguration: () => RumInitConfiguration | undefined
+  getInternalContext: () => RumInternalContext | undefined
+  /** Internal hook used by @flashcatcloud/miniprogram-session-replay to mark RUM events with replay status. */
+  setReplayStateProvider: (provider: (sessionId: string) => RumReplayState) => void
+  /** Internal hook used by @flashcatcloud/miniprogram-session-replay to release on-error replay buffers. */
+  setReplayErrorHandler: (handler: (sessionId: string) => boolean) => void
 }
 
 export function makeRumPublicApi(): RumPublicApi {
@@ -67,7 +87,11 @@ export function makeRumPublicApi(): RumPublicApi {
       stopSession: () => started.sessionManager.expire(),
       setForcedSession: started.sessionManager.setForcedSession,
       getRemoteConfig: started.getRemoteConfig,
+      getReplayRemoteConfig: started.getReplayRemoteConfig,
       getInitConfiguration: () => strategy.initConfiguration,
+      getInternalContext: started.getInternalContext,
+      setReplayStateProvider: started.setReplayStateProvider,
+      setReplayErrorHandler: started.setReplayErrorHandler,
     }
     strategy = nextStrategy
     return nextStrategy
@@ -98,7 +122,11 @@ export function makeRumPublicApi(): RumPublicApi {
     stopSession: monitor(() => strategy.stopSession()),
     setForcedSession: monitor(() => strategy.setForcedSession()),
     getRemoteConfig: monitor(() => strategy.getRemoteConfig()),
+    getReplayRemoteConfig: monitor(() => strategy.getReplayRemoteConfig()),
     getInitConfiguration: monitor(() => strategy.getInitConfiguration()),
+    getInternalContext: monitor(() => strategy.getInternalContext()),
+    setReplayStateProvider: monitor((provider) => strategy.setReplayStateProvider(provider)),
+    setReplayErrorHandler: monitor((handler) => strategy.setReplayErrorHandler(handler)),
   }
 
   return rumPublicApi

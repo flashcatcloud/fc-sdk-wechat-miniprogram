@@ -270,3 +270,67 @@ test('page lifecycle stays idle while the current session is sampled out', () =>
     ;(globalThis as any).getCurrentPages = originalGetCurrentPages
   }
 })
+
+test('switching to an already-loaded tab starts a new view and ignores late hide from the old page', () => {
+  const originalGetCurrentPages = (globalThis as any).getCurrentPages
+  ;(globalThis as any).getCurrentPages = () => [{ route: 'pages/demo/index' }]
+
+  const { collected, pageCollection, pageObservable } = setupPageCollection()
+
+  try {
+    pageObservable.notify({ route: 'pages/demo/index', lifecycle: 'load', time: 1_000 })
+    pageObservable.notify({ route: 'pages/demo/index', lifecycle: 'show', time: 1_010 })
+    pageObservable.notify({ route: 'pages/demo/index', lifecycle: 'ready', time: 1_100 })
+    const demoViewId = pageCollection.getCurrentPage()?.id
+
+    // Switch back to an already-loaded tab: Demo hides, Chat shows without onLoad.
+    pageObservable.notify({ route: 'pages/demo/index', lifecycle: 'hide', time: 2_000 })
+    collected.length = 0
+    ;(globalThis as any).getCurrentPages = () => [{ route: 'pages/chat/index' }]
+    pageObservable.notify({ route: 'pages/chat/index', lifecycle: 'show', time: 2_050 })
+
+    const chatPage = pageCollection.getCurrentPage()
+    assert.ok(chatPage)
+    assert.notEqual(chatPage.id, demoViewId)
+    assert.equal(chatPage.name, 'pages/chat/index')
+
+    const chatEvent = collected.find(
+      (event): event is RawRumViewEvent => event.type === 'view' && event.view.id === chatPage.id,
+    )
+    assert.equal(chatEvent?.view.url, 'pages/chat/index')
+    assert.equal(chatEvent?.view.referrer, 'pages/demo/index')
+    assert.equal(chatEvent?.view.loading_type, 'route_change')
+    assert.equal(chatEvent?.view.is_active, true)
+
+    // A late hide from the outgoing route must not deactivate the newly active view.
+    collected.length = 0
+    pageObservable.notify({ route: 'pages/demo/index', lifecycle: 'hide', time: 2_100 })
+    assert.equal(collected.length, 0)
+    assert.equal(pageCollection.getCurrentPage()?.id, chatPage.id)
+  } finally {
+    pageCollection.stop()
+    ;(globalThis as any).getCurrentPages = originalGetCurrentPages
+  }
+})
+
+test('manual page view is not replaced by same-page show lifecycle events', () => {
+  const originalGetCurrentPages = (globalThis as any).getCurrentPages
+  ;(globalThis as any).getCurrentPages = () => [{ route: 'pages/checkout/index' }]
+
+  const { pageCollection, pageObservable } = setupPageCollection()
+
+  try {
+    pageCollection.startManualPage('checkout-step-2')
+    const manualId = pageCollection.getCurrentPage()?.id
+    assert.ok(manualId)
+
+    pageObservable.notify({ route: 'pages/checkout/index', lifecycle: 'hide', time: 2_000 })
+    pageObservable.notify({ route: 'pages/checkout/index', lifecycle: 'show', time: 2_500 })
+
+    assert.equal(pageCollection.getCurrentPage()?.id, manualId)
+    assert.equal(pageCollection.getCurrentPage()?.name, 'checkout-step-2')
+  } finally {
+    pageCollection.stop()
+    ;(globalThis as any).getCurrentPages = originalGetCurrentPages
+  }
+})
